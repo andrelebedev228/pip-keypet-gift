@@ -445,6 +445,7 @@ static void tg_task(void *arg)
             continue;
         }
         tg_poll();
+        weather_check(false); /* after the poll the clock is set: the morning line can be built now */
         bool charging = false;
         ui_lock();
         shell_battery_level(&charging);
