@@ -146,7 +146,7 @@ details p{margin:8px 0 0}
         <button id="ble">Без кабеля, по Bluetooth</button>
       </div>
       <p class="muted" style="margin:10px 0 0">Сейчас у Пипа одно BLE-соединение: если iPhone уже подключён, панель подключай по USB.</p>
-      <p class="muted" style="margin:6px 0 0">Панель открывает порт, не трогая DTR/RTS: Пип не перезагружается при подключении.</p>
+      <p class="muted" style="margin:6px 0 0">Панель отпускает DTR/RTS только если браузер их поднял; после короткой перезагрузки она сама догоняет Пипа.</p>
     </div>
 
     <nav id="tabs">
@@ -338,6 +338,9 @@ async function send(c) {
   else if (ble) { bleq = bleq.then(async () => { const b = enc.encode(c + '\n'); for (let i = 0; i < b.length; i += 20) await ble.writeValueWithoutResponse(b.slice(i, i + 20)); }).catch(() => {}); return bleq; }
 }
 function onLine(l) {
+  try { onLine_(l); } catch (e) { console.warn('pip line:', l.slice(0, 80), e); }
+}
+function onLine_(l) {
   if (l.startsWith('@S ')) {
     alive = Date.now();
     connectedState(); /* after the boot caused by opening the port, clear any stale "no answer" */
@@ -373,17 +376,25 @@ async function readLoop() {
       }
       reader.releaseLock();
     }
-  } catch (e) { /* unplugged */ }
+  } catch (e) {
+    console.warn('pip read:', e);
+    if (port) state('Порт закрылся — подключись заново', false);
+  }
   reader = null;
 }
 async function openPort(p) {
   port = p;
   await port.open({baudRate: 115200});
-  /* Do NOT touch DTR/RTS here: setting them to false was resetting the S3 through its auto-reset circuit.
-     Opening the port and leaving the lines alone keeps Pip running. */
   readLoop();
+  /* Only touch DTR/RTS if the browser asserted them: false on both is the normal-run state. Leaving them
+     asserted can hold EN/GPIO0; clearing them can reset the chip once, and readLoop catches the boot. */
+  try {
+    const sig = await port.getSignals();
+    if (sig.dataTerminalReady || sig.requestToSend)
+      await port.setSignals({dataTerminalReady: false, requestToSend: false});
+  } catch (e) {}
   alive = Date.now();
-  state('По кабелю', true);
+  state('Порт открыт, жду Пипа…', true);
   /* opening the port may reset the keychain: ask until it answers (it boots in ~4 s) */
   cfg = null;
   const ask = setInterval(() => { if (cfg || !port) clearInterval(ask); else send('config'); }, 1000);
