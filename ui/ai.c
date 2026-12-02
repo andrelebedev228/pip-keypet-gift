@@ -114,6 +114,9 @@ void ai_open(lv_obj_t *scr)
     if (busy) set_busy(true), voice_enabled(false);
 }
 
+void ai_voice_hold_begin(void) { voice_down(NULL); }
+void ai_voice_hold_end(void) { voice_up(NULL); }
+
 void ai_close(void)
 {
     if (a.busy) ai_voice_cancel();

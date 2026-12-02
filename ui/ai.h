@@ -16,3 +16,5 @@ void ai_ask(const char *prompt);
 void ai_voice_begin(void); /* a finger went down on "говори" */
 void ai_voice_end(void);   /* ...and let go: stop and send */
 void ai_voice_cancel(void); /* the app was left while recording: throw it away */
+void ai_voice_hold_begin(void); /* the bottom key was held on Pip: show listening and record */
+void ai_voice_hold_end(void);   /* ...let go: send it */

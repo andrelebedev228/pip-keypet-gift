@@ -1,4 +1,5 @@
 #include "shell.h"
+#include "ai.h"
 #include "doodle.h"
 #include "phone.h"
 #include "pip.h"
@@ -46,6 +47,8 @@ static struct {
     int lo, n;
     const char *group;
     float saved_pos; /* where the menu was before the group */
+    lv_timer_t *hold; /* the bottom key: short = AI app, held = a voice message */
+    bool holding, hold_voice;
 } sh = {.open = -1, .style = MENU_HONEYCOMB};
 
 static bool icons_stale = true;
@@ -676,21 +679,49 @@ void shell_home(void)
     go(sh.pip_scr, LV_SCREEN_LOAD_ANIM_MOVE_BOTTOM, 250, app); /* an app screen is deleted after */
 }
 
+/* The bottom key on Pip's face: let go early -> the AI app; hold -> the app opens and the microphone records. */
+static void hold_fire(lv_timer_t *t)
+{
+    (void)t;
+    sh.hold = NULL;
+    if (!sh.holding) return;
+    sh.hold_voice = true;
+    shell_open("ai");
+    ai_voice_hold_begin();
+}
+
+static void hold_arm(void)
+{
+    sh.holding = true, sh.hold_voice = false;
+    if (sh.hold) lv_timer_delete(sh.hold);
+    sh.hold = lv_timer_create(hold_fire, 300, NULL);
+    lv_timer_set_repeat_count(sh.hold, 1);
+}
+
+static void hold_done(void)
+{
+    sh.holding = false;
+    if (sh.hold) lv_timer_delete(sh.hold), sh.hold = NULL;
+    if (sh.hold_voice) ai_voice_hold_end();
+    else shell_open("ai");
+}
+
 /* Top (PWR): Pip -> menu -> the app in the middle; apps may use it. Bottom (BOOT): Pip -> AI (the gift shortcut),
-   back to Pip from the menu, back to the menu from an app unless the app uses it. */
+   back to Pip from the menu, back to the menu from an app unless the app uses it. Holding the bottom key opens AI
+   and records a voice message in the same gesture. */
 void shell_button(int id)
 {
     bool dark = !pip_display_on();
     pip_seen();
     if (dark) { /* the bottom key is the AI shortcut even from a dark screen */
-        if (id == PIP_BTN_BOOT) shell_open("ai");
+        if (id == PIP_BTN_BOOT) hold_arm();
         return;
     }
     if (phone_button(id)) return; /* a call, the pairing or a banner answers first */
     lv_obj_t *now = lv_screen_active();
     if (now == sh.pip_scr) {
         if (id == PIP_BTN_PWR) show_menu(LV_SCREEN_LOAD_ANIM_FADE_IN);
-        else shell_open("ai"); /* the bottom key opens the AI without going through the menu */
+        else hold_arm(); /* short: AI app; held: a voice message */
     } else if (now == sh.menu_scr) {
         if (id == PIP_BTN_PWR) open_app(sh.style == MENU_HONEYCOMB ? hex_focus() : sh.style == MENU_LIST ? sh.lo + list_middle() : car_middle());
         else if (sh.group) group_leave(); /* out of the games first */
@@ -716,6 +747,7 @@ void shell_time(int64_t unix_s, int tz_min)
 
 void shell_button_up(int id)
 {
+    if (sh.holding) { hold_done(); return; }
     if (sh.open >= 0 && apps[sh.open].button_up) apps[sh.open].button_up(id);
 }
 
