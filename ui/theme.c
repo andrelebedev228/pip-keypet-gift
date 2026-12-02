@@ -27,14 +27,14 @@ const theme_t themes[TH_COUNT] = {
                   .accent = 0x0091FF, .good = 0x30D158, .small = &font_apple_20, .tiny = &font_apple_20, .tiny_bold = &font_apple_20, .body = &font_apple_28, .digits = &font_apple_96,
                   .caps = false, .radius = LV_RADIUS_CIRCLE, .icons = ICONS_GLASS, .clock = CLOCK_BIG, .meter = METER_BAR,
                   .menu = MENU_HONEYCOMB, .hidden = true},
-    [TH_DIAG] = {.name = "Диагностика", .bg = 0x3A1F1B, .text = 0xE6D8C3, .dim = 0xB9A592, .faint = 0x5A3530, .panel = 0x4A2A26,
-                 .accent = 0xE6D8C3, .good = 0xE6D8C3, .grid = 0x5A3530, .mute = 0x8A6A60, .off = 0x4F2B26, .small = &font_diag_20, .body = &font_diag_28,
+    [TH_DIAG] = {.name = "Диагностика", .bg = 0x000000, .text = 0xE6D8C3, .dim = 0xB9A592, .faint = 0x2A2A2A, .panel = 0x111111,
+                 .accent = 0xE6D8C3, .good = 0xE6D8C3, .grid = 0, .mute = 0x6E6E6E, .off = 0x333333, .small = &font_diag_20, .body = &font_diag_28,
                  .digits = &font_diag_96, .big = &font_diag_56, .title = &font_diag_40, .tiny = &font_diag_16, .tiny_bold = &font_diag_16b, .button = &font_diag_20b, .caps = true, .radius = 0, .icons = ICONS_BLOCKS, .clock = CLOCK_BLOCKS,
                  .meter = METER_BLOCKS, .menu = MENU_LIST},
 };
 
-const theme_t *th = &themes[TH_INSTRUMENT];
-void theme_select(int i) { th = &themes[i >= 0 && i < TH_COUNT ? i : TH_INSTRUMENT]; }
+const theme_t *th = &themes[TH_DIAG];
+void theme_select(int i) { th = &themes[i >= 0 && i < TH_COUNT ? i : TH_DIAG]; }
 uint32_t th_mute(void) { return th->mute ? th->mute : th->dim; } /* the terminal's extra inks, or the nearest */
 uint32_t th_off(void) { return th->off ? th->off : th->faint; }
 int theme_index(void) { return (int)(th - themes); }

@@ -69,7 +69,9 @@ static void theme_load(void)
     nvs_handle_t h;
     int8_t v;
     if (nvs_open("keypet", NVS_READONLY, &h) != ESP_OK) return;
-    if (nvs_get_i8(h, "theme", &v) == ESP_OK && v >= 0 && v < TH_COUNT && !themes[v].hidden) theme_select(v), theme_saved = v;
+    if (nvs_get_i8(h, "theme", &v) == ESP_OK && v == TH_DIAG) theme_select(v);
+    else theme_select(TH_DIAG); /* one theme now: Диагностика on black */
+    theme_saved = theme_index();
     nvs_close(h);
 }
 

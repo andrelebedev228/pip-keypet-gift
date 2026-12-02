@@ -169,33 +169,6 @@ details p{margin:8px 0 0}
       </div></div>
 
       <div class="cards">
-        <div class="card wide">
-          <h3>Бейдж</h3>
-          <div class="badge">
-            <div>
-              <div class="fields">
-                <div><label for="first">Первая строка (имя)</label><input type="text" id="first" maxlength="30" placeholder="Твоё"></div>
-                <div><label for="last">Вторая строка (фамилия)</label><input type="text" id="last" maxlength="30" placeholder="Имя"></div>
-              </div>
-              <div style="margin-top:12px"><label for="org">Подпись внизу (можно оставить пустой)</label><input type="text" id="org" maxlength="22" placeholder="KeyPet"></div>
-              <div class="row" style="margin-top:14px"><button class="main" id="saveName">Сохранить бейдж</button><span class="saved" id="savedName">Сохранено</span></div>
-            </div>
-            <div class="preview" aria-label="Примерно так на брелоке">
-              <div class="mark"><i></i><i></i></div>
-              <b id="pvFirst">Твоё</b><b id="pvLast">Имя</b><small id="pvOrg">KeyPet</small>
-            </div>
-          </div>
-        </div>
-
-        <div class="card wide">
-          <h3>Ссылки для Quick QR <b>· до четырёх</b></h3>
-          <p class="muted">Пип покажет их QR-кодами, листаются свайпом. Ссылки на Telegram и Instagram получат значок в центре кода.</p>
-          <div class="links" id="links">
-            <div class="link head-row"><span></span><span>Название</span><span>Подпись</span><span>Ссылка</span></div>
-          </div>
-          <div class="row"><button class="main" id="saveLinks">Сохранить ссылки</button><span class="saved" id="savedLinks">Сохранено</span></div>
-        </div>
-
         <div class="card">
           <h3>Экран и батарея</h3>
           <div class="toggle"><div>Режим энергосбережения<small>не больше 20 кадров в секунду, глаза не катаются от наклона, микрофон выключен, во сне выключается Bluetooth (уведомления придут, когда Пип проснётся)</small></div>
@@ -209,7 +182,7 @@ details p{margin:8px 0 0}
               <option value="300">через 5 минут</option>
               <option value="0">никогда (батарея сядет быстро)</option>
             </select></div>
-          <p class="muted">Просыпается от касания, кнопки, если взять в руку, и при уведомлении. Бейдж, QR и фонарик не дают уснуть, пока открыты.</p>
+          <p class="muted">Просыпается от касания, кнопки, если взять в руку, и при уведомлении. Фонарик не даёт уснуть, пока открыт.</p>
           <div><label for="bright">Яркость</label>
             <div class="range"><input type="range" id="bright" min="10" max="100" step="5" value="50"><output id="brightOut">50%</output></div></div>
           <div><label for="deep">Глубокий сон</label>
@@ -220,8 +193,6 @@ details p{margin:8px 0 0}
               <option value="60">через час</option>
             </select>
             <p class="muted">Просыпается от нижней кнопки и касания. Пока спит — не получает Telegram и уведомления.</p></div>
-          <div><label for="theme">Оформление</label>
-            <select id="theme"><option value="1">Приборка — строгое, с оранжевым</option><option value="3">Диагностика — ретро-терминал</option></select></div>
         </div>
 
 
@@ -447,21 +418,10 @@ $('ble').onclick = async () => {
 setInterval(() => { if ((port || ble) && Date.now() - alive > 4000 && alive) state('Пип не отвечает — переподключи', false); }, 1000);
 
 /* ---------- settings ---------- */
-for (let i = 0; i < 4; i++) $('links').insertAdjacentHTML('beforeend',
-  `<div class="link"><span class="n">${i + 1}</span><input type="text" placeholder="Telegram" maxlength="18" id="ls${i}" aria-label="Название ${i + 1}">` +
-  `<input type="text" placeholder="@ник" maxlength="46" id="lh${i}" aria-label="Подпись ${i + 1}">` +
-  `<input type="url" placeholder="https://t.me/ник" maxlength="198" id="lu${i}" aria-label="Ссылка ${i + 1}"></div>`);
 for (const [f, name, note] of FEATS) $('feats').insertAdjacentHTML('beforeend',
   `<div class="toggle"><div>${name}<small>${note}</small></div><label class="switch"><input type="checkbox" id="f${f}" aria-label="${name}"><span></span></label></div>`);
-const clean = s => s.replace(/[|\n\r]/g, ' ').trim();
-const preview = () => {
-  for (const id of ['first', 'last', 'org']) $('pv' + id[0].toUpperCase() + id.slice(1)).textContent = $(id).value || $(id).placeholder;
-};
-['first', 'last', 'org'].forEach(id => $(id).oninput = preview);
 $('bright').oninput = e => $('brightOut').textContent = e.target.value + '%';
 function fill() {
-  $('first').value = cfg.first; $('last').value = cfg.last; $('org').value = cfg.org; preview();
-  cfg.links.forEach((l, i) => { $('ls' + i).value = l[0]; $('lh' + i).value = l[1]; $('lu' + i).value = l[2]; });
   $('power').value = [15, 30, 60, 120, 300, 0].includes(cfg.power) ? cfg.power : 30;
   $('bright').value = cfg.bright; $('brightOut').textContent = cfg.bright + '%';
   $('eco').checked = !!cfg.eco;
@@ -469,7 +429,7 @@ function fill() {
   const ymd = sec => sec > 0 ? new Date(sec * 1000).toLocaleDateString('sv-SE') : '';
   $('giftTogether').value = ymd(cfg.together);
   $('giftLabel').value = cfg.giftlabel || '';
-  $('theme').value = cfg.theme; $('privacy').value = cfg.privacy;
+  $('privacy').value = cfg.privacy;
   for (const [f] of FEATS) $('f' + f).checked = !!cfg.feat[f];
   $('ver').textContent = cfg.ver || '—';
   $('needlink').textContent = 'Изменения сохраняются в самом брелоке сразу.';
@@ -511,16 +471,10 @@ $('aiSave').onclick = async () => {
   flashSaved('aiSaved');
 };
 $('aiTest').onclick = async () => { await send('open ai'); await send('ai test'); };
-$('saveName').onclick = () => { send(`name ${clean($('first').value)}|${clean($('last').value)}|${clean($('org').value)}`); flashSaved('savedName'); };
-$('saveLinks').onclick = async () => {
-  for (let i = 0; i < 4; i++) await send(`link ${i} ${clean($('ls' + i).value)}|${clean($('lh' + i).value)}|${clean($('lu' + i).value)}`);
-  flashSaved('savedLinks');
-};
 $('power').onchange = e => send('power ' + e.target.value);
 $('bright').onchange = e => send('bright ' + e.target.value);
 $('eco').onchange = e => send('eco ' + (e.target.checked ? 1 : 0));
 $('deep').onchange = e => send('deep ' + e.target.value);
-$('theme').onchange = e => send('theme ' + e.target.value);
 $('privacy').onchange = e => send('privacy ' + e.target.value);
 $('feats').onchange = e => send(`feat ${e.target.id.slice(1)} ${e.target.checked ? 1 : 0}`);
 
