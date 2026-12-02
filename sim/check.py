@@ -235,7 +235,7 @@ ok &= check("top button: Pip -> menu -> the app in the middle", st["screen"] == 
 _, st = run("0.2:oqr 0.6:B 1.2:B", 1.8)
 ok &= check("bottom button: app -> menu -> Pip", st["screen"] == "pip", st)
 _, st = run("0.3:B", 1.0)
-ok &= check("bottom button on Pip -> meet", st["reaction"] == "meet", st)
+ok &= check("bottom button on Pip -> AI app", st["screen"] == "ai", st)
 _, st = run("0.2:ostopwatch 0.5:P 1.0:P 1.4:B", 1.8)
 ok &= check("stopwatch keeps both buttons (start/lap, reset)", st["screen"] == "stopwatch", st)
 _, st = run("0.2:otimer 0.6:d179,325 0.65:u", 3.0)
