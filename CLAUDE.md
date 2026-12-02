@@ -106,13 +106,14 @@ PSRAM (`ai_record_feed`), then a multipart WAV goes to Whisper and the transcrip
 `sim/fake_ai.c` answers at once. WiFi/LWIP and mbedTLS buffers go to PSRAM (`sdkconfig.defaults`); the app image is
 ~2.5 MB of the 4 MB slot.
 
-**Postman** (`firmware/main/tg.c`): one-way Telegram. A task polls `getUpdates` every 10 min on battery / 30 s on
-charge, filters by `tg_chat` (learns the first chat if empty), shows text through `phone_note`, and for a voice note
-downloads the OGG, decodes Opus (component `78/esp-opus`) to 16 kHz PCM in PSRAM and hands it to `voice_play_pcm`.
-WiFi is shared with the AI through `ai_net_lock`; the same task also fetches Open-Meteo once a morning. The panel
-sets the token, chat, dates (`gift.c`) and weather. Deep sleep is in `main.c`: after `deep` minutes dark, off the
-charger and no network, it saves the pet and sleeps; wake pins are BOOT (GPIO0) and the touch INT (GPIO11), both
-active low. Photos (`ui/photos.c` + `tools/photos.py` -> `private/photos.c`) are 1-bit, packed at build time.
+**Postman** (`firmware/main/tg.c`): one-way Telegram. A task polls `getUpdates` every 4 minutes, filters by
+`tg_chat` (learns the first chat if empty), shows text through `phone_note`, and for a voice note downloads the OGG,
+decodes Opus (component `78/esp-opus`) to 16 kHz PCM in PSRAM and hands it to `voice_play_pcm`. Photos are decoded
+with `esp_new_jpeg` (RGB565, center-cropped to 466×466) and stored by `gallery.c` in fixed slots of the raw `storage`
+partition after the logs; the gallery app reads one frame at a time. Telegram text commands manage it (`/list`,
+`/del N`, `/clear`, `/show N`). WiFi is shared with the AI through `ai_net_lock`; the same task also fetches
+Open-Meteo once a morning. Deep sleep is in `main.c`: after `deep` minutes dark, off the charger and no network, it
+saves the pet and sleeps; wake pins are BOOT (GPIO0) and the touch INT (GPIO11), both active low.
 
 **Board display port** (firmware/main/main.c): own LVGL port, DIRECT mode into one PSRAM frame buffer
 (RGB565_SWAPPED), flush waits for the panel's TE pulse and streams dirty rows in 8 KB DMA chunks at 80 MHz QSPI;

@@ -1,16 +1,21 @@
 /* The one-way postman: messages from the owner's Telegram bot appear on Pip, and voice notes are decoded and played.
    The device never writes back. WiFi is on only while a poll or a download runs; the AI module owns the radio lock. */
 #include "board.h"
+#include "gallery.h"
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
 #include "esp_http_client.h"
+#include "esp_jpeg_dec.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #include "nvs.h"
 #include "opus.h"
 #include "phone.h"
 #include "pip.h"
+#include "photos.h"
 #include "shell.h"
 #include "voice.h"
 #include <stdio.h>
@@ -21,7 +26,7 @@
 static const char *TAG = "tg";
 #define TG_TOKEN 96
 #define TG_CHAT 32
-#define TG_MAX_FILE (600 * 1024)
+#define TG_MAX_FILE (2 * 1024 * 1024)
 #define TG_MAX_SECONDS 60
 
 typedef struct { char token[TG_TOKEN], chat[TG_CHAT]; } tg_cfg_t;
@@ -257,6 +262,152 @@ static void play_voice(const tg_cfg_t *c, const char *file_id, int duration)
     ESP_LOGI(TAG, "voice: %d samples (%.1f s)", samples, samples / 16000.0f);
 }
 
+/* Telegram photos are JPEG: decode to RGB565, center-crop to a square and store 466x466 in flash. */
+static const cJSON *best_photo(const cJSON *arr)
+{
+    const cJSON *p, *best = NULL, *small = NULL;
+    int bw = 0, sw = 99999;
+    cJSON_ArrayForEach(p, arr) {
+        const cJSON *w = cJSON_GetObjectItemCaseSensitive(p, "width");
+        if (!cJSON_IsNumber(w)) continue;
+        int ww = (int)w->valuedouble;
+        if (!small || ww < sw) small = p, sw = ww;
+        if (ww <= 1280 && ww > bw) best = p, bw = ww;
+    }
+    return best ? best : small;
+}
+
+static bool jpeg_to_frame(const uint8_t *jpg, int len, uint16_t *dst)
+{
+    jpeg_dec_config_t cfg = DEFAULT_JPEG_DEC_CONFIG();
+    cfg.output_type = JPEG_PIXEL_FORMAT_RGB565_LE;
+    jpeg_dec_handle_t dec = NULL;
+    if (jpeg_dec_open(&cfg, &dec) != JPEG_ERR_OK) return false;
+    jpeg_dec_io_t io = {.inbuf = (uint8_t *)jpg, .inbuf_len = len};
+    jpeg_dec_header_info_t info;
+    if (jpeg_dec_parse_header(dec, &io, &info) != JPEG_ERR_OK) {
+        jpeg_dec_close(dec);
+        return false;
+    }
+    int w = info.width, h = info.height;
+    if (w < 8 || h < 8 || w > 1600 || h > 1600) {
+        jpeg_dec_close(dec);
+        return false;
+    }
+    size_t bytes = (size_t)w * h * 2;
+    uint8_t *out = heap_caps_aligned_alloc(16, bytes, MALLOC_CAP_SPIRAM);
+    if (!out) {
+        jpeg_dec_close(dec);
+        return false;
+    }
+    io.outbuf = out, io.out_size = (int)bytes;
+    jpeg_error_t r = jpeg_dec_process(dec, &io);
+    jpeg_dec_close(dec);
+    if (r != JPEG_ERR_OK) {
+        free(out);
+        return false;
+    }
+    const uint16_t *src = (const uint16_t *)out;
+    int side = w < h ? w : h, ox = (w - side) / 2, oy = (h - side) / 2;
+    for (int y = 0; y < 466; y++) {
+        int sy = oy + y * side / 466;
+        for (int x = 0; x < 466; x++) {
+            int sx = ox + x * side / 466;
+            dst[y * 466 + x] = src[sy * w + sx];
+        }
+    }
+    free(out);
+    return true;
+}
+
+static int download_photo(const tg_cfg_t *c, const char *file_id)
+{
+    char path[180], err[96] = "";
+    ai_net_lock();
+    if (!ai_net_on(err, sizeof err)) {
+        ai_net_unlock();
+        note("Фото", "Нет WiFi, фото не скачалось", false);
+        return -1;
+    }
+    ai_clock_ensure();
+    bool got = get_file_path(c, file_id, path, sizeof path, err, sizeof err);
+    uint8_t *file = NULL;
+    int len = 0;
+    if (got) {
+        char url[420];
+        snprintf(url, sizeof url, "https://api.telegram.org/file/bot%s/%s", c->token, path);
+        got = http_get(url, 2 * 1024 * 1024, &file, &len, err, sizeof err);
+    }
+    ai_net_off();
+    ai_net_unlock();
+    if (!got) {
+        ESP_LOGW(TAG, "photo: %s", err);
+        note("Фото", "Не смог скачать фото", false);
+        return -1;
+    }
+    uint16_t *frame = malloc(466 * 466 * sizeof(uint16_t));
+    bool ok = frame && jpeg_to_frame(file, len, frame);
+    free(file);
+    if (!ok) {
+        free(frame);
+        note("Фото", "Не смог прочитать фото", false);
+        return -1;
+    }
+    int added = gallery_add(frame);
+    free(frame);
+    if (added < 0) {
+        note("Галерея", "Заполнена, удали что-нибудь", false);
+        return -1;
+    }
+    int n = gallery_count();
+    note("Фото", "Добавлено в галерею", false);
+    ui_lock();
+    gallery_want(added);
+    shell_open("photos");
+    ui_unlock();
+    ESP_LOGI(TAG, "photo added: %d, %d in all", added + 1, n);
+    return added;
+}
+
+/* Commands from Telegram manage the gallery. The device never answers there; it shows the result on screen. */
+static bool gallery_command(const char *t)
+{
+    if (t[0] == '/' || !strncmp(t, "список", 6) || !strncmp(t, "удали", 5) || !strncmp(t, "очист", 5) ||
+        !strncmp(t, "покажи", 6) || !strncmp(t, "помощь", 6)) {
+        int n = gallery_count();
+        if (!strcmp(t, "/list") || !strncmp(t, "список", 6)) {
+            char s[64];
+            snprintf(s, sizeof s, "В галерее %d фото", n);
+            note("Галерея", s, false);
+        } else if (!strcmp(t, "/clear") || !strncmp(t, "очист", 5)) {
+            gallery_clear();
+            note("Галерея", "Очищена", false);
+        } else if (!strncmp(t, "удали", 5) || !strncmp(t, "/del", 4)) {
+            const char *p = strchr(t, ' ');
+            int k = p ? atoi(p + 1) : 0;
+            if (k >= 1 && k <= n) {
+                gallery_remove(k - 1);
+                char s[64];
+                snprintf(s, sizeof s, "Удалено фото %d", k);
+                note("Галерея", s, false);
+            } else note("Галерея", "Нет такого фото", false);
+        } else if (!strncmp(t, "покажи", 6) || !strncmp(t, "/show", 5)) {
+            const char *p = strchr(t, ' ');
+            int k = p ? atoi(p + 1) : 0;
+            if (k >= 1 && k <= n) {
+                ui_lock();
+                gallery_want(k - 1);
+                shell_open("photos");
+                ui_unlock();
+            } else note("Галерея", "Нет такого фото", false);
+        } else {
+            note("Галерея", "/list /del N /clear /show N", false);
+        }
+        return true;
+    }
+    return false;
+}
+
 static bool is_hug(const char *s)
 {
     return strstr(s, "обним") || strstr(s, "Обним") || strstr(s, "❤") || strstr(s, "hug") || strstr(s, "Hug");
@@ -312,7 +463,16 @@ static void tg_poll(void)
         if (strtoll(c.chat, NULL, 10) != (long long)cid->valuedouble) continue;
         const char *text = msg ? jstr(msg, "text") : NULL;
         const cJSON *voice = msg ? cJSON_GetObjectItemCaseSensitive(msg, "voice") : NULL;
-        if (voice) {
+        const cJSON *photos = msg ? cJSON_GetObjectItemCaseSensitive(msg, "photo") : NULL;
+        if (photos && cJSON_IsArray(photos)) {
+            const cJSON *best = best_photo(photos);
+            const char *fid = best ? jstr(best, "file_id") : NULL;
+            if (fid) {
+                note("Фото", "Загружаю...", false);
+                download_photo(&c, fid);
+                processed++;
+            }
+        } else if (voice) {
             const char *fid = jstr(voice, "file_id");
             const cJSON *dur = cJSON_GetObjectItemCaseSensitive(voice, "duration");
             if (fid) {
@@ -323,7 +483,7 @@ static void tg_poll(void)
         } else if (text && *text) {
             char t[400];
             snprintf(t, sizeof t, "%s", text);
-            note("Сообщение", t, is_hug(t));
+            if (!gallery_command(t)) note("Сообщение", t, is_hug(t));
             processed++;
         }
     }
@@ -446,11 +606,7 @@ static void tg_task(void *arg)
         }
         tg_poll();
         weather_check(false); /* after the poll the clock is set: the morning line can be built now */
-        bool charging = false;
-        ui_lock();
-        shell_battery_level(&charging);
-        ui_unlock();
-        int wait = charging ? 30 : 600; /* on the charger: quick; on battery: twice an hour */
+        int wait = 240; /* every four minutes, as asked */
         for (int i = 0; i < wait && !force_poll; i++) vTaskDelay(pdMS_TO_TICKS(1000));
         force_poll = false;
     }
@@ -458,7 +614,7 @@ static void tg_task(void *arg)
 
 void tg_start(void)
 {
-    xTaskCreate(tg_task, "tg", 8192, NULL, 3, NULL);
+    xTaskCreate(tg_task, "tg", 6144, NULL, 3, NULL); /* NVS/gallery flash from an internal stack */
 }
 
 void tg_command(int n, char **arg)

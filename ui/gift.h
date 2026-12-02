@@ -7,5 +7,4 @@ void gift_close(void);
 
 /* host -> UI: -1 when the date is not set */
 int gift_days_together(void);
-int gift_days_next(void);
 const char *gift_label(void);

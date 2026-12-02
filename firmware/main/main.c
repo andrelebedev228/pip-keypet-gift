@@ -15,12 +15,14 @@
 #include "esp_pm.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 #include <string.h>
 #include <time.h>
 #include "board.h"
+#include "gallery.h"
 #include "pet.h"
 #include "face.h"
 #include "pip.h"
@@ -72,7 +74,9 @@ static void theme_load(void)
 }
 
 /* what notifications may show (phone.h PHONE_PRIV_*): kept in NVS when it changes, read back at boot */
-static void privacy_save(int mode)
+static volatile int privacy_pending = -1; /* the UI callback may run on a PSRAM stack; sensors_task writes it */
+static void privacy_save(int mode) { privacy_pending = mode; }
+static void privacy_store(int mode)
 {
     nvs_handle_t h;
     if (nvs_open("keypet", NVS_READWRITE, &h) != ESP_OK) return;
@@ -404,6 +408,7 @@ static void sensors_task(void *arg)
     int64_t dark_since = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(period));
+        gallery_poll(); /* a photo the UI asked for: read on this internal stack */
         int64_t now = esp_timer_get_time();
         float dt = (now - last) / 1e6f, a[3], g[3];
         last = now;
@@ -422,6 +427,8 @@ static void sensors_task(void *arg)
         if (mic_db() > mic_peak) mic_peak = mic_db();
         shell_time(pet_clock(), tz_min);
         if (now - last_save > SAVE_EVERY_S * 1000000LL) last_save = now, pet_save();
+        int pm = privacy_pending;
+        if (pm >= 0) privacy_pending = -1, privacy_store(pm);
         /* the bottom key is GPIO 0; the top one reaches us as the AXP2101's short-press interrupt
            (a long press is the PMU's own power off) */
         if (boot_prev && !boot) shell_button(PIP_BTN_BOOT);
@@ -486,7 +493,7 @@ static void sensors_task(void *arg)
 /* the ES7210 microphones on the same I2S as the speaker (so the same rate): 20 ms at a time into the meter */
 static void mic_task(void *arg)
 {
-    esp_codec_dev_handle_t mic = bsp_audio_codec_microphone_init();
+    esp_codec_dev_handle_t mic = audio_in_init();
     esp_codec_dev_sample_info_t fs = {.sample_rate = AUDIO_RATE, .channel = 1, .bits_per_sample = 16};
     if (!mic || esp_codec_dev_open(mic, &fs) != ESP_CODEC_DEV_OK) {
         ESP_LOGW(TAG, "microphone init failed: no noise meter, no blowing");
@@ -522,7 +529,7 @@ static void mic_task(void *arg)
 
 static void audio_task(void *arg)
 {
-    esp_codec_dev_handle_t spk = bsp_audio_codec_speaker_init();
+    esp_codec_dev_handle_t spk = audio_out_init();
     if (!spk) {
         ESP_LOGW(TAG, "speaker init failed, Pip stays silent");
         vTaskDelete(NULL);
@@ -530,7 +537,7 @@ static void audio_task(void *arg)
     esp_codec_dev_sample_info_t fs = {.sample_rate = AUDIO_RATE, .channel = 1, .bits_per_sample = 16};
     esp_codec_dev_open(spk, &fs);
     esp_codec_dev_set_out_vol(spk, 70);
-    xTaskCreate(mic_task, "mic", 3072, NULL, 4, NULL); /* after the speaker: it set up the I2S both share */
+    xTaskCreateWithCaps(mic_task, "mic", 3072, NULL, 4, NULL, MALLOC_CAP_SPIRAM); /* after the speaker: it set up the I2S both share */
     static int16_t buf[256];
     bool open = true;
     for (;;) {
@@ -556,7 +563,7 @@ static void audio_task(void *arg)
 #define LCD_QSPI_HZ (80 * 1000 * 1000)
 #define LCD_W BSP_LCD_H_RES
 #define LCD_H BSP_LCD_V_RES
-#define LCD_CHUNK 8192 /* rows go out in chunks this big through two internal DMA buffers (12 KB: barely faster) */
+#define LCD_CHUNK 4096 /* rows go out in chunks this big through two internal DMA buffers (12 KB: barely faster) */
 #define LCD_QUEUE 3     /* SPI transactions in flight (the two chunks and the window commands) */
 static esp_lcd_panel_io_handle_t lcd_io;
 static esp_lcd_panel_handle_t lcd_panel;
@@ -764,7 +771,7 @@ static lv_display_t *display_start(void)
     lv_indev_t *indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, touch_read);
-    xTaskCreatePinnedToCore(panel_task, "panel", 4096, NULL, 7, NULL, 0);
+    xTaskCreatePinnedToCoreWithCaps(panel_task, "panel", 4096, NULL, 7, NULL, 0, MALLOC_CAP_SPIRAM);
     return disp;
 }
 
@@ -855,15 +862,17 @@ void app_main(void)
     if (woke != ESP_SLEEP_WAKEUP_UNDEFINED) ESP_LOGI(TAG, "woke from deep sleep (%d)", (int)woke);
     face_done = xSemaphoreCreateBinary();
     /* on the core LVGL is not pinned to; same priority so it gets the CPU as soon as a band is ready */
-    xTaskCreatePinnedToCore(face_worker_task, "face", 6144, NULL, 6, &face_worker, 1);
+    xTaskCreatePinnedToCoreWithCaps(face_worker_task, "face", 6144, NULL, 6, &face_worker, 1, MALLOC_CAP_SPIRAM);
     face_parallel = face_two_cores;
-    xTaskCreatePinnedToCore(face_master_task, "face bg", 6144, NULL, 4, &face_master, 0);
+    xTaskCreatePinnedToCoreWithCaps(face_master_task, "face bg", 6144, NULL, 4, &face_master, 0, MALLOC_CAP_SPIRAM);
     face_start = face_start_bg;
     lv_display_t *disp = display_start();
     brightness(bright);
     pm_keep_pins(); /* after the drivers set them up */
     i2c_scan(bsp_i2c_get_handle());
 
+    gift_load();    /* dates once, so the UI never reads NVS from a PSRAM stack */
+    gallery_init(); /* header first, on this internal stack */
     ui_lock();
     lv_rand_set_seed(esp_random());
     theme_load(); /* before the UI is built in it */
@@ -881,12 +890,12 @@ void app_main(void)
     shell_button(PIP_BTN_PWR); /* into the menu */
 #endif
     ui_unlock();
-    xTaskCreatePinnedToCore(lvgl_task, "lvgl", 8192, NULL, 6, NULL, 0); /* core 0; the face worker has core 1 */
+    xTaskCreatePinnedToCoreWithCaps(lvgl_task, "lvgl", 8192, NULL, 6, NULL, 0, MALLOC_CAP_SPIRAM);
 
+    ble_start(); /* first: the controller needs DMA-capable internal RAM before I2S takes it */
     voice_init(AUDIO_RATE);
-    xTaskCreate(sensors_task, "sensors", 4096, NULL, 5, NULL);
-    xTaskCreate(audio_task, "audio", 4096, NULL, 6, NULL);
-    ble_start();
+    xTaskCreate(sensors_task, "sensors", 4096, NULL, 5, NULL); /* batlog/pet NVS: internal stack */
+    xTaskCreateWithCaps(audio_task, "audio", 4096, NULL, 6, NULL, MALLOC_CAP_SPIRAM);
     ai_start();
     tg_start();
     debug_start();

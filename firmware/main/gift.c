@@ -1,4 +1,4 @@
-/* Dates for the gift: days together and days until the next meeting, kept in NVS and set from the panel. */
+/* The date for the gift: days together, kept in NVS and set from the panel. */
 #include "gift.h"
 #include "board.h"
 #include "nvs.h"
@@ -20,6 +20,23 @@ static int64_t date_get(const char *key)
     return s[0] ? strtoll(s, NULL, 10) : 0;
 }
 
+static int64_t cached_t;
+static char cached_label[GIFT_LABEL];
+static bool loaded;
+
+void gift_load(void)
+{
+    cached_t = date_get("gift_t");
+    nvs_handle_t h;
+    size_t n = sizeof cached_label;
+    cached_label[0] = 0;
+    if (nvs_open("keypet", NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_str(h, "gift_l", cached_label, &n) != ESP_OK) cached_label[0] = 0;
+        nvs_close(h);
+    }
+    loaded = true;
+}
+
 static void date_put(const char *key, int64_t v)
 {
     char s[24];
@@ -30,43 +47,22 @@ static void date_put(const char *key, int64_t v)
     nvs_close(h);
 }
 
-long long gift_together_ts(void) { return (long long)date_get("gift_t"); }
-long long gift_next_ts(void) { return (long long)date_get("gift_n"); }
-
+long long gift_together_ts(void) { return (long long)(loaded ? cached_t : 0); }
 int gift_days_together(void)
 {
-    int64_t t = date_get("gift_t"), now = time(NULL);
-    return t > 0 && now >= 1735689600 ? (int)((now - t) / 86400) : -1;
+    int64_t now = time(NULL);
+    return loaded && cached_t > 0 && now >= 1735689600 ? (int)((now - cached_t) / 86400) : -1;
 }
 
-int gift_days_next(void)
-{
-    int64_t n = date_get("gift_n"), now = time(NULL);
-    if (n <= 0 || now < 1735689600) return -2;
-    int64_t diff = n - now;
-    return (int)(diff >= 0 ? (diff + 86399) / 86400 : -((-diff) / 86400));
-}
-
-const char *gift_label(void)
-{
-    static char s[GIFT_LABEL];
-    nvs_handle_t h;
-    size_t n = sizeof s;
-    if (nvs_open("keypet", NVS_READONLY, &h) != ESP_OK) return "";
-    if (nvs_get_str(h, "gift_l", s, &n) != ESP_OK) s[0] = 0;
-    nvs_close(h);
-    return s;
-}
+const char *gift_label(void) { return loaded ? cached_label : ""; }
 
 void gift_command(int n, char **arg)
 {
     if (n < 2) {
-        printf("gift: together=%lld next=%lld label=\"%s\"\n", (long long)date_get("gift_t"), (long long)date_get("gift_n"),
-               gift_label());
+        printf("gift: together=%lld label=\"%s\"\n", (long long)date_get("gift_t"), gift_label());
         return;
     }
-    if (!strcmp(arg[1], "together") && n > 2) date_put("gift_t", strtoll(arg[2], NULL, 10)), printf("gift: дата вместе сохранена\n");
-    else if (!strcmp(arg[1], "next") && n > 2) date_put("gift_n", strtoll(arg[2], NULL, 10)), printf("gift: встреча сохранена\n");
+    if (!strcmp(arg[1], "together") && n > 2) date_put("gift_t", strtoll(arg[2], NULL, 10)), gift_load(), printf("gift: дата вместе сохранена\n");
     else if (!strcmp(arg[1], "label")) {
         char s[GIFT_LABEL] = "";
         for (int i = 2; i < n; i++) {
@@ -77,6 +73,7 @@ void gift_command(int n, char **arg)
             if (nvs_set_str(h, "gift_l", s) == ESP_OK) nvs_commit(h);
             nvs_close(h);
         }
+        gift_load();
         printf("gift: подпись сохранена\n");
-    } else printf("gift: together|next|label\n");
+    } else printf("gift: together|label\n");
 }

@@ -14,12 +14,14 @@
 #include "esp_pm.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_app_desc.h"
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_partition.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #include "mic.h"
 #include "pet.h"
 #include "pip.h"
@@ -203,7 +205,7 @@ static void config(void) /* @C: everything the settings page shows */
     n += snprintf(b + n, sizeof b - n, "]");
     for (int i = 0; i < 3; i++) json_str(t, sizeof t, names[i]), n += snprintf(b + n, sizeof b - n, ",\"%s\":%s", keys[i], t);
     json_str(t, sizeof t, gift_label());
-    n += snprintf(b + n, sizeof b - n, ",\"together\":%lld,\"next\":%lld,\"giftlabel\":%s", gift_together_ts(), gift_next_ts(), t);
+    n += snprintf(b + n, sizeof b - n, ",\"together\":%lld,\"giftlabel\":%s", gift_together_ts(), t);
     n += snprintf(b + n, sizeof b - n, ",\"links\":[");
     for (int i = 0; i < PROFILE_LINKS; i++) {
         const profile_link_t *l = &profile.link[i];
@@ -262,6 +264,7 @@ static void command(char *line)
     if (!strcmp(c, "tg")) { tg_command(n, arg); return; } /* the Telegram postman */
     if (!strcmp(c, "gift")) { gift_command(n, arg); return; } /* the dates */
     if (!strcmp(c, "wx")) { wx_command(n, arg); return; } /* the morning weather */
+    if (!strcmp(c, "wifi")) { ai_wifi_probe(); return; } /* heap probe while the AI stack is up */
     if (!strcmp(c, "bat")) { if (n > 1 && !strcmp(arg[1], "clear")) batlog_clear(); batlog_dump(put); return; }
     ui_lock();
     if (!strcmp(c, "mood") && n > 1) pip_set_mood((int)a1);
@@ -334,4 +337,4 @@ static void debug_task(void *arg)
     }
 }
 
-void debug_start(void) { xTaskCreate(debug_task, "debug", 4096, NULL, 3, NULL); }
+void debug_start(void) { xTaskCreate(debug_task, "debug", 4096, NULL, 3, NULL); } /* NVS/history flash: internal stack */

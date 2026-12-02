@@ -1,4 +1,9 @@
 #include "face.h"
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#else
+#define EXT_RAM_BSS_ATTR
+#endif
 #include <math.h>
 #include <stdbool.h>
 #include <string.h>

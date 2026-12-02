@@ -14,6 +14,8 @@
    Everything the UI sees goes through phone.h, like the simulator's fake phone. */
 #include "board.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
+#include "esp_bt.h"
 #include "esp_timer.h"
 #include "esp_random.h"
 #include "nvs.h"
@@ -1010,6 +1012,8 @@ static void host_task(void *arg)
 
 void ble_start(void)
 {
+    ESP_LOGI(TAG, "heap before BLE: internal=%u dma=%u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
     uuid(&ANCS, "7905F431-B5CE-4E99-A40F-4B1E122D00D0");
     uuid(&ANCS_NS, "9FBF120D-6301-42D9-8C58-25E699A21DBD");
     uuid(&ANCS_CP, "69D1D8F3-45E1-49A8-9821-9BBDFDAAD9D9");
@@ -1020,6 +1024,7 @@ void ble_start(void)
     uuid(&DBG, "50495044-4247-4B45-5950-455400000001");
     uuid(&DBG_RX, "50495044-4247-4B45-5950-455400000002");
     uuid(&DBG_TX, "50495044-4247-4B45-5950-455400000003");
+    esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT); /* BLE only: give the classic-BT ROM area back to the heap */
     if (nimble_port_init() != ESP_OK) { ESP_LOGE(TAG, "NimBLE did not start"); return; }
     ble_npl_callout_init(&again, nimble_port_get_dflt_eventq(), look_again, NULL);
     ble_npl_callout_init(&claim, nimble_port_get_dflt_eventq(), claim_phone, NULL);

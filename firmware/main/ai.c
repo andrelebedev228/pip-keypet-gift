@@ -18,6 +18,7 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #include "nvs.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -111,33 +112,38 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
+static bool wifi_boot(char *err, size_t errn)
+{
+    if (wifi_ready) return true;
+    esp_err_t e = esp_netif_init();
+    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
+        snprintf(err, errn, "сеть не поднялась");
+        return false;
+    }
+    e = esp_event_loop_create_default();
+    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
+        snprintf(err, errn, "события сети");
+        return false;
+    }
+    esp_netif_create_default_wifi_sta();
+    wifi_init_config_t ic = WIFI_INIT_CONFIG_DEFAULT();
+    if (esp_wifi_init(&ic) != ESP_OK) {
+        snprintf(err, errn, "WiFi не запустился");
+        return false;
+    }
+    esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL);
+    esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL);
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    wifi_ready = true;
+    return true;
+}
+
 /* Radio on for a few seconds: connect to the saved network, wait for an address, and let the caller switch it off. */
 static bool wifi_on(const ai_cfg_t *c, char *err, size_t errn)
 {
-    if (!wifi_ready) {
-        esp_err_t e = esp_netif_init();
-        if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
-            snprintf(err, errn, "сеть не поднялась");
-            return false;
-        }
-        e = esp_event_loop_create_default();
-        if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
-            snprintf(err, errn, "события сети");
-            return false;
-        }
-        esp_netif_create_default_wifi_sta();
-        wifi_init_config_t ic = WIFI_INIT_CONFIG_DEFAULT();
-        if (esp_wifi_init(&ic) != ESP_OK) {
-            snprintf(err, errn, "WiFi не запустился");
-            return false;
-        }
-        esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL);
-        esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL);
-        esp_wifi_set_mode(WIFI_MODE_STA);
-        esp_wifi_set_storage(WIFI_STORAGE_RAM);
-        esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
-        wifi_ready = true;
-    }
+    if (!wifi_boot(err, errn)) return false;
     wifi_config_t wc = {0};
     strncpy((char *)wc.sta.ssid, c->ssid, sizeof wc.sta.ssid - 1);
     strncpy((char *)wc.sta.password, c->pass, sizeof wc.sta.password - 1);
@@ -193,6 +199,20 @@ void ai_net_off(void)
 {
     wifi_off();
     net_active = false;
+}
+
+void ai_wifi_probe(void)
+{
+    char err[96] = "";
+    bool ok = wifi_boot(err, sizeof err);
+    ESP_LOGI(TAG, "wifi probe %s (%s): internal=%u dma=%u", ok ? "ok" : "failed", err,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+    if (ok) {
+        esp_err_t e = esp_wifi_start();
+        ESP_LOGI(TAG, "wifi start %s, internal=%u", esp_err_to_name(e), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+        esp_wifi_stop();
+    }
 }
 
 /* TLS checks the certificate's dates: without a clock there is no HTTPS. The phone usually sets it; NTP is the fallback. */
@@ -539,7 +559,7 @@ void ai_start(void)
         ESP_LOGE(TAG, "no memory for the AI queue");
         return;
     }
-    xTaskCreate(ai_task, "ai", 8192, NULL, 3, NULL);
+    xTaskCreate(ai_task, "ai", 6144, NULL, 3, NULL); /* NVS/flash from an internal stack */
 }
 
 void ai_ask(const char *prompt)

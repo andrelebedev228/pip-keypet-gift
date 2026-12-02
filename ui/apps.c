@@ -1,6 +1,11 @@
 /* The menu's apps. Each one builds its screen in open() and cleans its timers in close().
    Colours, fonts, the clock face and the meters come from the current theme (theme.h). */
 #include "ai.h"
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#else
+#define EXT_RAM_BSS_ATTR
+#endif
 #include "doodle.h"
 #include "gift.h"
 #include "photos.h"
@@ -59,7 +64,7 @@ static struct {
     int nd;
     lv_point_precise_t pts[3][2], ticks[60][2];
     lv_timer_t *timer;
-} ck;
+} ck EXT_RAM_BSS_ATTR;
 
 static void matrix_set(int hh, int mm)
 {
@@ -471,7 +476,7 @@ static struct {
     lv_timer_t *warm;
     int i, size, dir, theme, cur, rev; /* rev: the profile the codes were drawn from */
     uint8_t done;             /* which bufs hold their code for this theme */
-} qr;
+} qr EXT_RAM_BSS_ATTR;
 
 static void qr_render(int i)
 {
@@ -664,7 +669,7 @@ static struct {
     th_cell_t tc[5 * 12 + 20];
     int shown[5], want[5], nbody, nsound;
     lv_timer_t *timer, *fill;
-} care;
+} care EXT_RAM_BSS_ATTR;
 
 /* terminal meters: 12 cells each, filling a cell every 40 ms up (or down) to the value */
 static void care_fill(lv_timer_t *t)
@@ -805,7 +810,7 @@ static struct {
     int points, best;
     int32_t left_ms;
     uint32_t last;
-} gm;
+} gm EXT_RAM_BSS_ATTR;
 
 static void game_score(void)
 {
@@ -1016,7 +1021,7 @@ static struct {
     bool calibrated;
     int level, solved;
     uint32_t last;
-} mz;
+} mz EXT_RAM_BSS_ATTR;
 static lv_draw_buf_t *mz_buf; /* kept between games: one allocation */
 
 static float mz_cover(float a0, float a1, int p) { return fmaxf(0, fminf(a1, p + 1.0f) - fmaxf(a0, (float)p)); } /* of pixel p */
@@ -1160,7 +1165,7 @@ static struct {
     lv_obj_t *grid, *lap_rows[3], *foot; /* terminal */
     th_cell_t tc[147];
     int drawn;
-} sw;
+} sw EXT_RAM_BSS_ATTR;
 
 static uint32_t sw_elapsed(void) { return sw.acc + (sw.running ? lv_tick_elaps(sw.start) : 0); }
 
@@ -1272,7 +1277,7 @@ extern const lv_image_dsc_t aitu_mark_420, aitu_mark_118; /* drawn at these size
 #define BADGE_FIRST profile.first /* set in the panel */
 #define BADGE_LAST profile.last
 
-static struct { lv_obj_t *box; int look; } bd; /* the look stays while the badge is closed */
+static struct { lv_obj_t *box; int look; } bd EXT_RAM_BSS_ATTR; /* the look stays while the badge is closed */
 
 /* the AITU rings are round about the dot at (137, 120) of the 240 px mask: that dot goes to (cx, cy) */
 static void badge_mark(int size, int cx, int cy, uint32_t color)
@@ -1390,7 +1395,7 @@ static struct {
     lv_timer_t *timer;
     float slow, peak, lo, hi, hist[NZ_BARS];
     int n, ticks;
-} nz;
+} nz EXT_RAM_BSS_ATTR;
 
 static int nz_band(float db)
 {
@@ -1484,7 +1489,7 @@ static void style_apply(void *i) { shell_set_theme((int)(intptr_t)i); }
 static void style_pick(lv_event_t *e) { lv_async_call(style_apply, lv_event_get_user_data(e)); } /* after this screen is gone */
 
 /* the themes on offer (some are hidden for now), in order */
-static struct { int focus, n, ids[TH_COUNT]; lv_obj_t *rows[TH_COUNT], *labels[TH_COUNT], *cursors[TH_COUNT]; th_cell_t swatch[TH_COUNT * 3]; } st;
+static struct { int focus, n, ids[TH_COUNT]; lv_obj_t *rows[TH_COUNT], *labels[TH_COUNT], *cursors[TH_COUNT]; th_cell_t swatch[TH_COUNT * 3]; } st EXT_RAM_BSS_ATTR;
 
 static void style_list(void)
 {
@@ -1606,7 +1611,7 @@ static struct {
     lv_obj_t *x[9][2], *o[9], *status, *chips[2];
     lv_timer_t *think;
     int turn, won, line, mode, wins[2][2]; /* mode 0: with Pip, 1: with a friend; wins per mode */
-} xo;
+} xo EXT_RAM_BSS_ATTR;
 
 static const uint8_t xo_lines[8][3] = {{0, 1, 2}, {3, 4, 5}, {6, 7, 8}, {0, 3, 6}, {1, 4, 7}, {2, 5, 8}, {0, 4, 8}, {2, 4, 6}};
 
@@ -1801,7 +1806,7 @@ static struct {
     lv_draw_buf_t *tri_buf;
     float rest;
     bool asking;
-} e8;
+} e8 EXT_RAM_BSS_ATTR;
 
 static void e8_shake_exec(void *o, int32_t v) /* the ball rocks, less and less */
 {
@@ -1908,7 +1913,7 @@ static struct {
     int face, turns, count[2];
     float rest;
     bool flying;
-} cn;
+} cn EXT_RAM_BSS_ATTR;
 
 static void cn_show(int face)
 {
@@ -2010,7 +2015,7 @@ static struct {
     float x, y, d, vx, vy, vd, w[3], R[3][3], rest, t, from[3];
     int phase, ext, face;
     bool dirty;
-} dc;
+} dc EXT_RAM_BSS_ATTR;
 
 /* local axes: +z 1, -z 6, +x 2, -x 5, +y 3, -y 4 (opposite faces add up to 7) */
 static const int8_t dc_axes[6][3] = {{0, 0, 1}, {0, 0, -1}, {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}};
@@ -2280,7 +2285,7 @@ const app_t apps[] = {
     {.id = "care", .name = "Пип", .icon = ICON_PIP, .color = 0x00DAC3, .open = care_open, .close = care_close},
     {.id = "ai", .name = "Пип AI", .icon = ICON_BELL, .color = 0xBF5AF2, .open = ai_open, .close = ai_close},
     {.id = "gift", .name = "Вместе", .icon = ICON_PIP, .color = 0xFF375F, .open = gift_open, .close = gift_close},
-    {.id = "photos", .name = "Фото", .icon = ICON_CAMERA, .color = 0x30D158, .open = photos_open, .close = photos_close, .awake = true},
+    {.id = "photos", .name = "Галерея", .icon = ICON_CAMERA, .color = 0x30D158, .open = photos_open, .close = photos_close, .awake = true},
     {.id = "qr", .name = "Quick QR", .icon = ICON_QR, .color = 0x48484A, .open = qr_open, .close = qr_close, .awake = true},
     {.id = "noise", .name = "Шумомер", .icon = ICON_NOISE, .color = 0x34C759, .open = nz_open, .close = nz_close, .awake = true},
     {.id = "badge", .name = "Бейдж", .icon = ICON_BADGE, .color = 0x6D7CFF, .open = badge_open, .button = badge_button, .awake = true},

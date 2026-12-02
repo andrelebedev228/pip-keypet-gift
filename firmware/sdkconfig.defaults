@@ -29,12 +29,12 @@ CONFIG_ESP32S3_DATA_CACHE_64KB=y
 CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
 
 # The iPhone link: NimBLE, host memory in PSRAM, bonds kept in NVS, room for ANCS replies in one packet;
-# three connections: the phone, the debug page and a computer for the remote
+# one connection: the phone. The debug page and the computer are over USB now; internal RAM is tight with WiFi
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
 CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
 CONFIG_BT_NIMBLE_NVS_PERSIST=y
-CONFIG_BT_NIMBLE_MAX_CONNECTIONS=3
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
 CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=185
 CONFIG_BT_NIMBLE_SVC_GAP_DEVICE_NAME="Pip"
 CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING=y
@@ -64,3 +64,24 @@ CONFIG_BT_CTRL_MAIN_XTAL_PU_DURING_LIGHT_SLEEP=y
 # WiFi + TLS for AI: internal RAM is the scarce one, so the WiFi/LWIP and mbedTLS buffers go to PSRAM when possible
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+
+# The AI, Telegram and gallery made internal RAM scarce: one BLE activity (the phone) instead of 6, and smaller
+# scan/adv caches. The debug page and the computer use USB.
+CONFIG_BT_CTRL_BLE_MAX_ACT=1
+CONFIG_BT_CTRL_BLE_MAX_ACT_EFF=1
+CONFIG_BT_CTRL_BLE_ADV_REPORT_FLOW_CTRL_NUM=50
+CONFIG_BT_CTRL_ADV_DUP_FILT_MAX=10
+CONFIG_BT_CTRL_SCAN_DUPL_CACHE_SIZE=10
+
+# Move the app UI states (clock, timer, games) to PSRAM: internal RAM is for WiFi/BLE
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+
+# WiFi next to BLE: fewer static buffers and dynamic TX/RX management frames (they can live in PSRAM)
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=16
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=2
+CONFIG_ESP_WIFI_STATIC_RX_MGMT_BUFFER=n
+CONFIG_ESP_WIFI_DYNAMIC_RX_MGMT_BUFFER=y
+CONFIG_ESP_WIFI_DYNAMIC_RX_MGMT_BUF=8
+CONFIG_ESP_WIFI_AMPDU_TX_ENABLED=n
+CONFIG_ESP_WIFI_AMPDU_RX_ENABLED=n

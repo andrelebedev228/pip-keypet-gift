@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#include "esp_codec_dev.h"
 
 void ui_lock(void);   /* LVGL is not thread-safe: every touch of the UI from another task goes inside */
 void ui_unlock(void);
@@ -23,11 +24,14 @@ void ai_net_off(void);
 void ai_net_lock(void);
 void ai_net_unlock(void);
 bool ai_net_active(void);             /* a request is in flight: do not deep sleep */
+void ai_wifi_probe(void);             /* init/start WiFi once and log the free heap */
 void tg_start(void);                  /* the one-way Telegram postman */
+esp_codec_dev_handle_t audio_out_init(void); /* the smaller I2S setup (audio_io.c) */
+esp_codec_dev_handle_t audio_in_init(void);
 void tg_command(int n, char **arg);   /* tg token|chat|poll|reset */
 void gift_command(int n, char **arg); /* gift together|next|label */
 long long gift_together_ts(void);
-long long gift_next_ts(void);
+void gift_load(void);
 void wx_command(int n, char **arg);   /* wx lat|lon|city|now */
 void ai_command(int n, char **arg);   /* ai ssid|pass|key|url|model|stt|name|facts|test|ask */
 bool ai_recording(void);              /* the AI app is holding the key: the mic feeds it, not the meter */
