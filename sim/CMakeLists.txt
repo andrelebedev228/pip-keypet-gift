@@ -9,7 +9,12 @@ add_subdirectory(../third_party/lvgl lvgl)
 
 file(GLOB THEME_FONTS ../ui/fonts/font_*_*.c)
 set(UI ../ui/face.c ../ui/imu.c ../ui/pip.c ../ui/doodle.c ../ui/pet.c ../ui/shell.c ../ui/apps.c ../ui/voice.c ../ui/profile.c
-       ../ui/theme.c ../ui/phone.c ../ui/mic.c ../ui/maze.c ../ui/ai.c ${THEME_FONTS})
+       ../ui/theme.c ../ui/phone.c ../ui/mic.c ../ui/maze.c ../ui/ai.c ../ui/gift.c ../ui/photos.c ${THEME_FONTS})
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../private/photos.c)
+    list(APPEND UI ../private/photos.c)
+    add_compile_definitions(KEYPET_PHOTOS)
+endif()
 
 # the owner's own extras, kept out of the public repo (private/ is gitignored): the AITU mark on the badge
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../private/aitu_mark.c)
@@ -20,13 +25,13 @@ endif()
 if(EMSCRIPTEN)
     # emcmake cmake -S sim -B build-web && cmake --build build-web  ->  sim/web/pip.js + pip.wasm
     set(APP pip)
-    add_executable(pip wasm.c fakephone.c fake_ai.c ${UI})
+    add_executable(pip wasm.c fakephone.c fake_ai.c fake_gift.c ${UI})
     set_target_properties(pip PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/web)
     target_link_options(pip PRIVATE -sMODULARIZE -sEXPORT_ES6 -sENVIRONMENT=web -sALLOW_MEMORY_GROWTH
                         -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPU16,UTF8ToString)
 else()
     set(APP pipsim)
-    add_executable(pipsim main.c fakephone.c fake_ai.c ${UI})
+    add_executable(pipsim main.c fakephone.c fake_ai.c fake_gift.c ${UI})
     add_executable(face_test face_test.c ../ui/face.c)
     target_include_directories(face_test PRIVATE ../ui)
     target_link_libraries(face_test PRIVATE m)

@@ -10,6 +10,7 @@
 #include "esp_log.h"
 #include "esp_partition.h"
 #include "esp_random.h"
+#include "esp_sleep.h"
 #include "esp_timer.h"
 #include "esp_pm.h"
 #include "freertos/FreeRTOS.h"
@@ -93,8 +94,11 @@ static void privacy_load(void)
 /* The owner's settings and profile (the badge, the QR links), kept in NVS: what the panel changes */
 static int bright = 50; /* the panel's full brightness, %: 80% is a torch indoors and costs the most after the face */
 static volatile bool bright_changed; /* the panel task applies it */
+static int deep_after = 30; /* minutes asleep before deep sleep; 0 = never */
 int settings_brightness(void) { return bright; }
 void settings_bright(int pct) { bright = pct < 10 ? 10 : pct > 100 ? 100 : pct, bright_changed = true; }
+int settings_deep_min(void) { return deep_after; }
+void settings_deep(int minutes) { deep_after = minutes < 0 ? 0 : minutes > 240 ? 240 : minutes, settings_save(); }
 
 void settings_save(void)
 {
@@ -106,6 +110,7 @@ void settings_save(void)
     nvs_set_u8(h, "feat", feat);
     nvs_set_u8(h, "bright", (uint8_t)bright);
     nvs_set_u8(h, "eco", pip_eco_on());
+    nvs_set_u8(h, "deep", (uint8_t)deep_after);
     nvs_set_i8(h, "privacy", (int8_t)phone_privacy());
     nvs_commit(h);
     nvs_close(h);
@@ -124,13 +129,14 @@ static void settings_load(void)
     nvs_handle_t h;
     if (nvs_open("keypet", NVS_READONLY, &h) == ESP_OK) {
         int16_t power;
-        uint8_t feat, b, eco;
+        uint8_t feat, b, eco, deep;
         size_t n = sizeof profile;
         if (nvs_get_i16(h, "power", &power) == ESP_OK) pip_power(power);
         if (nvs_get_u8(h, "feat", &feat) == ESP_OK)
             for (int f = 0; f < PIP_F_COUNT && f < 8; f++) pip_feature(f, feat >> f & 1);
         if (nvs_get_u8(h, "bright", &b) == ESP_OK) bright = b < 10 ? 10 : b > 100 ? 100 : b;
         if (nvs_get_u8(h, "eco", &eco) == ESP_OK) pip_eco(eco);
+        if (nvs_get_u8(h, "deep", &deep) == ESP_OK) deep_after = deep;
         if (nvs_get_blob(h, "profile", &profile, &n) != ESP_OK || n != sizeof profile) n = 0; /* a size of its own: the defaults stay */
         nvs_close(h);
     }
@@ -363,6 +369,19 @@ static void pm_lit(bool lit)
     ESP_LOGI(TAG, "chip %s", lit ? "awake" : "sleeping between wakeups");
 }
 
+/* Deep sleep: the screen is dark, the charger is out and nobody has touched him for a while. Wake on the bottom key
+   or a finger on the glass (both are RTC pins; the touch controller's INT is active low). BLE and the postman are off. */
+static void deep_sleep(void)
+{
+    ESP_LOGI(TAG, "deep sleep after %d min dark", deep_after);
+    pet_save();
+    gpio_set_level(BSP_POWER_AMP_IO, 0); /* the speaker amplifier off */
+    gpio_set_pull_mode(BOOT_GPIO, GPIO_PULLUP_ONLY);
+    gpio_set_pull_mode(BSP_LCD_TOUCH_INT, GPIO_PULLUP_ONLY);
+    esp_sleep_enable_ext1_wakeup((1ULL << BOOT_GPIO) | (1ULL << BSP_LCD_TOUCH_INT), ESP_EXT1_WAKEUP_ANY_LOW);
+    esp_deep_sleep_start();
+}
+
 static void sensors_task(void *arg)
 {
     bool imu = qmi_init(bsp_i2c_get_handle());
@@ -378,6 +397,7 @@ static void sensors_task(void *arg)
     int boot_prev = 1;
     float mic_peak = 0;
     int period = 20; /* the accelerometer and the keys: 50 Hz awake, 10 Hz asleep (the chip may then sleep longer between polls) */
+    int64_t dark_since = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(period));
         int64_t now = esp_timer_get_time();
@@ -413,12 +433,17 @@ static void sensors_task(void *arg)
         boot_prev = boot;
         if (quiet != ble_off) ble_off = quiet, ble_quiet(quiet);
         bool lit_now = panel_want > 0;
+        if (lit_now) dark_since = now;
+        else if (!dark_since) dark_since = now;
         if (lit_held != lit_now) lit_held = lit_now, pm_lit(lit_held), ble_screen(lit_held);
         period = lit_now ? 20 : 100;
         lit += panel_want > 0, ticks++;
         /* a row every 5 min: the 16 KB ring still holds about 3.5 days, and the flash is written five times less */
         if (now - last_batlog > 300000000) last_batlog = now, batlog_put(lit * 100 / ticks), lit = ticks = 0;
 
+        if (deep_after > 0 && !lit_now && bat.pct >= 0 && !bat.usb && !bat.charging && !ai_net_active() && !voice_busy() &&
+            now - dark_since > (int64_t)deep_after * 60 * 1000000)
+            deep_sleep();
         if (now - last_log > (lit_now ? 5000000 : 60000000)) {
             last_log = now;
             char note[96]; /* the developer HUD's last line: what only the board knows */
@@ -812,6 +837,7 @@ static void refr_cb(lv_event_t *e)
 
 void app_main(void)
 {
+    esp_sleep_wakeup_cause_t woke = esp_sleep_get_wakeup_cause();
     pm_start();
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -819,6 +845,7 @@ void app_main(void)
         ESP_ERROR_CHECK(nvs_flash_init());
     }
 
+    if (woke != ESP_SLEEP_WAKEUP_UNDEFINED) ESP_LOGI(TAG, "woke from deep sleep (%d)", (int)woke);
     face_done = xSemaphoreCreateBinary();
     /* on the core LVGL is not pinned to; same priority so it gets the CPU as soon as a band is ready */
     xTaskCreatePinnedToCore(face_worker_task, "face", 6144, NULL, 6, &face_worker, 1);
@@ -854,5 +881,6 @@ void app_main(void)
     xTaskCreate(audio_task, "audio", 4096, NULL, 6, NULL);
     ble_start();
     ai_start();
+    tg_start();
     debug_start();
 }

@@ -68,7 +68,7 @@ button:disabled{opacity:.45;cursor:default}
 :focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 label,.lbl{display:block;font-size:13px;color:var(--dim);margin:0 0 4px}
-input[type=text],input[type=url],input[type=password],select{width:100%;font:inherit;font-size:15px;color:var(--text);background:#0d0d0f;border:1px solid var(--line);border-radius:10px;padding:9px 12px;min-height:44px}
+input[type=text],input[type=url],input[type=password],input[type=date],select{width:100%;font:inherit;font-size:15px;color:var(--text);background:#0d0d0f;border:1px solid var(--line);border-radius:10px;padding:9px 12px;min-height:44px}
 input:focus,select:focus{border-color:var(--acc);outline:none}
 input[type=range]{width:100%;accent-color:var(--acc)}
 .fields{display:grid;grid-template-columns:1fr 1fr;gap:12px}
@@ -212,6 +212,14 @@ details p{margin:8px 0 0}
           <p class="muted">Просыпается от касания, кнопки, если взять в руку, и при уведомлении. Бейдж, QR и фонарик не дают уснуть, пока открыты.</p>
           <div><label for="bright">Яркость</label>
             <div class="range"><input type="range" id="bright" min="10" max="100" step="5" value="50"><output id="brightOut">50%</output></div></div>
+          <div><label for="deep">Глубокий сон</label>
+            <select id="deep">
+              <option value="0">никогда (уведомления приходят всегда)</option>
+              <option value="10">через 10 минут (дольше всего живёт)</option>
+              <option value="30">через 30 минут</option>
+              <option value="60">через час</option>
+            </select>
+            <p class="muted">Просыпается от нижней кнопки и касания. Пока спит — не получает Telegram и уведомления.</p></div>
           <div><label for="theme">Оформление</label>
             <select id="theme"><option value="1">Приборка — строгое, с оранжевым</option><option value="3">Диагностика — ретро-терминал</option></select></div>
         </div>
@@ -234,6 +242,31 @@ details p{margin:8px 0 0}
           </div>
           <div class="row"><input type="text" id="aiFacts" placeholder="что помнить: любит ромашки, не любит кофе" maxlength="100" autocomplete="off"></div>
           <div class="row"><button class="main" id="aiSave">Сохранить</button><button id="aiTest">Проверить</button><span class="saved" id="aiSaved">Сохранено</span></div>
+        </div>
+
+        <div class="card wide">
+          <h3>Подарок <b>· Telegram, даты, погода</b></h3>
+          <p class="muted">Пип только принимает: ты пишешь боту — сообщение или голосовое появляется на брелоке. Ответов он не отправляет.
+            Токен бота — от @BotFather. Chat ID можно оставить пустым: Пип запомнит первый чат, из которого ему напишут.
+            Текст показывается по настройке «Уведомления с iPhone»; чтобы видеть его сразу — выбери «Открыто».</p>
+          <div class="row">
+            <input type="text" id="tgToken" placeholder="Telegram bot token" maxlength="90" style="flex:2 1 340px" autocomplete="off">
+            <input type="text" id="tgChat" placeholder="chat ID (можно пусто)" maxlength="24" style="flex:1 1 160px" autocomplete="off">
+            <button id="tgTest">Проверить почту</button>
+          </div>
+          <div class="row">
+            <div style="flex:1 1 170px"><label for="giftTogether">Вместе с</label><input type="date" id="giftTogether"></div>
+            <div style="flex:1 1 170px"><label for="giftNext">Следующая встреча</label><input type="date" id="giftNext"></div>
+            <div style="flex:2 1 220px"><label for="giftLabel">Подпись</label><input type="text" id="giftLabel" placeholder="наша дата" maxlength="40" autocomplete="off"></div>
+          </div>
+          <div class="row">
+            <input type="text" id="wxCity" placeholder="город: Москва" maxlength="38" style="flex:1 1 220px" autocomplete="off">
+            <input type="text" id="wxLat" placeholder="широта: 55.75" maxlength="12" style="flex:0 1 130px" autocomplete="off">
+            <input type="text" id="wxLon" placeholder="долгота: 37.62" maxlength="12" style="flex:0 1 130px" autocomplete="off">
+            <button id="wxNow">Погода сейчас</button>
+          </div>
+          <div class="row"><button class="main" id="giftSave">Сохранить</button><span class="saved" id="giftSaved">Сохранено</span></div>
+          <p class="muted">Фото-воспоминания: положи снимки в <code>private/photos</code>, запусти <code>tools/photos.py</code> и пересобери прошивку — на брелоке появится приложение «Фото».</p>
         </div>
 
         <div class="card">
@@ -431,12 +464,36 @@ function fill() {
   $('power').value = [15, 30, 60, 120, 300, 0].includes(cfg.power) ? cfg.power : 30;
   $('bright').value = cfg.bright; $('brightOut').textContent = cfg.bright + '%';
   $('eco').checked = !!cfg.eco;
+  $('deep').value = [0, 10, 30, 60].includes(cfg.deep) ? cfg.deep : 30;
+  const ymd = sec => sec > 0 ? new Date(sec * 1000).toLocaleDateString('sv-SE') : '';
+  $('giftTogether').value = ymd(cfg.together); $('giftNext').value = ymd(cfg.next);
+  $('giftLabel').value = cfg.giftlabel || '';
   $('theme').value = cfg.theme; $('privacy').value = cfg.privacy;
   for (const [f] of FEATS) $('f' + f).checked = !!cfg.feat[f];
   $('ver').textContent = cfg.ver || '—';
   $('needlink').textContent = 'Изменения сохраняются в самом брелоке сразу.';
 }
 const flashSaved = id => { $(id).classList.add('show'); setTimeout(() => $(id).classList.remove('show'), 1500); };
+$('giftSave').onclick = async () => {
+  const cmds = [];
+  const token = $('tgToken').value.trim(), chat = $('tgChat').value.trim();
+  const label = $('giftLabel').value.trim(), city = $('wxCity').value.trim();
+  const lat = $('wxLat').value.trim(), lon = $('wxLon').value.trim();
+  const sec = d => Math.floor(new Date(d + 'T00:00:00').getTime() / 1000);
+  if (token) cmds.push('tg token ' + token);
+  if (chat) cmds.push('tg chat ' + chat);
+  if ($('giftTogether').value) cmds.push('gift together ' + sec($('giftTogether').value));
+  if ($('giftNext').value) cmds.push('gift next ' + sec($('giftNext').value));
+  if (label) cmds.push('gift label ' + label);
+  if (city) cmds.push('wx city ' + city);
+  if (lat) cmds.push('wx lat ' + lat);
+  if (lon) cmds.push('wx lon ' + lon);
+  for (const c of cmds) await send(c);
+  $('tgToken').value = '';
+  flashSaved('giftSaved');
+};
+$('tgTest').onclick = () => send('tg poll');
+$('wxNow').onclick = () => send('wx now');
 $('aiSave').onclick = async () => {
   const cmds = [];
   const ssid = $('aiSsid').value.trim(), pass = $('aiPass').value, key = $('aiKey').value.trim();
@@ -462,6 +519,7 @@ $('saveLinks').onclick = async () => {
 $('power').onchange = e => send('power ' + e.target.value);
 $('bright').onchange = e => send('bright ' + e.target.value);
 $('eco').onchange = e => send('eco ' + (e.target.checked ? 1 : 0));
+$('deep').onchange = e => send('deep ' + e.target.value);
 $('theme').onchange = e => send('theme ' + e.target.value);
 $('privacy').onchange = e => send('privacy ' + e.target.value);
 $('feats').onchange = e => send(`feat ${e.target.id.slice(1)} ${e.target.checked ? 1 : 0}`);

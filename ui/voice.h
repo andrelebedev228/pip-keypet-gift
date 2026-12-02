@@ -30,6 +30,7 @@ void voice_say(int sound);       /* replaces whatever is playing */
 void voice_set_volume(float v);  /* 0 = mute .. 1 */
 float voice_volume(void);
 bool voice_busy(void);
+void voice_play_pcm(int16_t *samples, int n); /* takes ownership of a malloc'd buffer; a voice note from the phone */
 /* Fill n mono 16-bit samples (silence when idle); returns true if anything was audible. */
 bool voice_render(int16_t *out, int n);
 const char *voice_name(int sound);

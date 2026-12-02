@@ -2,6 +2,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 
 void ui_lock(void);   /* LVGL is not thread-safe: every touch of the UI from another task goes inside */
 void ui_unlock(void);
@@ -16,12 +17,26 @@ void batlog_clear(void);
 
 void debug_start(void);
 void ai_start(void);                  /* the WiFi-on-demand AI worker */
+void ai_clock_ensure(void);           /* set the clock from NTP if the phone has not */
+bool ai_net_on(char *err, size_t errn); /* WiFi on for one request; the caller holds ai_net_lock */
+void ai_net_off(void);
+void ai_net_lock(void);
+void ai_net_unlock(void);
+bool ai_net_active(void);             /* a request is in flight: do not deep sleep */
+void tg_start(void);                  /* the one-way Telegram postman */
+void tg_command(int n, char **arg);   /* tg token|chat|poll|reset */
+void gift_command(int n, char **arg); /* gift together|next|label */
+long long gift_together_ts(void);
+long long gift_next_ts(void);
+void wx_command(int n, char **arg);   /* wx lat|lon|city|now */
 void ai_command(int n, char **arg);   /* ai ssid|pass|key|url|model|stt|name|facts|test|ask */
 bool ai_recording(void);              /* the AI app is holding the key: the mic feeds it, not the meter */
 void ai_record_feed(const int16_t *s, int n);
 void ai_record_poll(void);            /* the mic task lets the AI task know the recording is finished */
 void settings_save(void);       /* power, features, brightness, privacy into NVS */
 void settings_bright(int pct);  /* the panel's full brightness, 10..100 */
+int settings_deep_min(void);    /* minutes asleep before deep sleep; 0 = never */
+void settings_deep(int minutes);
 int settings_brightness(void);
 void debug_line(char *line);              /* a command line from the BLE debug link (queued for the debug task) */
 bool ble_debug_on(void);

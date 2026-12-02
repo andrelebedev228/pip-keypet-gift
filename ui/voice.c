@@ -1,4 +1,5 @@
 #include "voice.h"
+#include <stdlib.h>
 #include <math.h>
 #include <string.h>
 
@@ -29,6 +30,8 @@ static struct {
     float t, phase, low, band;
     uint32_t rng, noise;
 } v = {.rate = 16000, .volume = 0.8f, .pending = -1};
+static int16_t *pcm; /* a downloaded voice note, played before the synth */
+static int pcm_n, pcm_i;
 
 static uint32_t next(uint32_t *s) { *s ^= *s << 13, *s ^= *s >> 17, *s ^= *s << 5; return *s; }
 static float rnd(float a, float b) { return a + (b - a) * (next(&v.rng) % 10000) / 10000.0f; }
@@ -121,8 +124,14 @@ static void compose(phrase_t *p, int sound)
 void voice_init(int rate) { v.rate = rate; v.i = v.cur.n = 0; v.rng = 0x1234567u; v.noise = 99; }
 void voice_say(int sound) { if (sound >= 0 && sound < VOICE_COUNT) v.pending = sound; }
 void voice_set_volume(float vol) { v.volume = vol < 0 ? 0 : vol > 1 ? 1 : vol; }
+void voice_play_pcm(int16_t *samples, int n)
+{
+    free(pcm);
+    pcm = samples, pcm_n = samples ? n : 0, pcm_i = 0;
+    v.pending = -1, v.i = v.cur.n; /* the note wins over a chirp that was playing */
+}
 float voice_volume(void) { return v.volume; }
-bool voice_busy(void) { return v.pending >= 0 || v.i < v.cur.n; }
+bool voice_busy(void) { return (pcm && pcm_i < pcm_n) || v.pending >= 0 || v.i < v.cur.n; }
 
 const char *voice_name(int sound)
 {
@@ -133,6 +142,13 @@ const char *voice_name(int sound)
 
 bool voice_render(int16_t *out, int n)
 {
+    if (pcm && pcm_i < pcm_n) { /* a real voice note: straight through */
+        int k = 0;
+        while (k < n && pcm_i < pcm_n) out[k++] = (int16_t)(pcm[pcm_i++] * v.volume);
+        if (pcm_i >= pcm_n) free(pcm), pcm = NULL, pcm_n = pcm_i = 0;
+        while (k < n) out[k++] = 0;
+        return true;
+    }
     int sound = v.pending;
     if (sound >= 0) { v.pending = -1; compose(&v.cur, sound); v.i = 0; v.t = 0; }
     bool loud = false;

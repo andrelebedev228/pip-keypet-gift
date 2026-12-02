@@ -42,13 +42,15 @@ typedef struct {
 } ai_cfg_t;
 
 static QueueHandle_t jobs;
-static SemaphoreHandle_t wifi_sem, rec_sem;
+static SemaphoreHandle_t wifi_sem, rec_sem, net_mutex;
+static volatile bool net_active;
 static int16_t *rec_buf; /* PSRAM: 8 s of 16 kHz mono */
 static volatile int rec_len; /* samples */
 static volatile bool recording, rec_stop, voice_waiting;
 static int64_t voice_t0;
 static bool wifi_ready;
 static volatile int wifi_result; /* 0: waiting, 1: got an IP, -1: failed */
+static void clock_ensure(void);
 
 static void cfg_str(nvs_handle_t h, const char *key, char *dst, size_t n)
 {
@@ -158,6 +160,39 @@ static bool wifi_on(const ai_cfg_t *c, char *err, size_t errn)
 static void wifi_off(void)
 {
     if (wifi_ready) esp_wifi_stop();
+}
+
+/* One radio for the AI and the Telegram postman: whoever needs WiFi takes this lock around connect -> request -> stop. */
+void ai_net_lock(void)
+{
+    if (net_mutex) xSemaphoreTake(net_mutex, portMAX_DELAY);
+}
+void ai_net_unlock(void)
+{
+    if (net_mutex) xSemaphoreGive(net_mutex);
+}
+bool ai_net_active(void) { return net_active; }
+void ai_clock_ensure(void) { clock_ensure(); }
+
+bool ai_net_on(char *err, size_t errn)
+{
+    ai_cfg_t c;
+    cfg_load(&c);
+    if (!c.ssid[0]) {
+        snprintf(err, errn, "нет WiFi в настройках");
+        return false;
+    }
+    net_active = true;
+    if (!wifi_on(&c, err, errn)) {
+        net_active = false;
+        return false;
+    }
+    return true;
+}
+void ai_net_off(void)
+{
+    wifi_off();
+    net_active = false;
 }
 
 /* TLS checks the certificate's dates: without a clock there is no HTTPS. The phone usually sets it; NTP is the fallback. */
@@ -433,10 +468,10 @@ static void process_text(const ai_cfg_t *c, const char *prompt)
     char *text = NULL;
     if (!c->ssid[0]) snprintf(err, sizeof err, "нет WiFi в настройках");
     else if (!c->key[0]) snprintf(err, sizeof err, "нет ключа API");
-    else if (wifi_on(c, err, sizeof err)) {
+    else if (ai_net_on(err, sizeof err)) {
         clock_ensure();
         bool ok = ai_http(c, prompt, &text, mood, sizeof mood, err, sizeof err);
-        wifi_off();
+        ai_net_off();
         if (!ok) text = NULL;
     }
     reply_and_log(text, mood, err);
@@ -451,7 +486,7 @@ static void process_voice(const ai_cfg_t *c)
     if (n < 16000 / 4) snprintf(err, sizeof err, "слишком коротко");
     else if (!c->ssid[0]) snprintf(err, sizeof err, "нет WiFi в настройках");
     else if (!c->key[0]) snprintf(err, sizeof err, "нет ключа API");
-    else if (wifi_on(c, err, sizeof err)) {
+    else if (ai_net_on(err, sizeof err)) {
         clock_ensure();
         char *heard = NULL;
         if (ai_stt(c, rec_buf, n, &heard, err, sizeof err)) {
@@ -459,7 +494,7 @@ static void process_voice(const ai_cfg_t *c)
             if (!ai_http(c, heard, &text, mood, sizeof mood, err, sizeof err)) text = NULL;
             free(heard);
         }
-        wifi_off();
+        ai_net_off();
     }
     reply_and_log(text, mood, err);
 }
@@ -472,14 +507,18 @@ static void ai_task(void *arg)
         if (xQueueReceive(jobs, prompt, pdMS_TO_TICKS(50)) == pdTRUE) {
             ai_cfg_t c;
             cfg_load(&c);
+            ai_net_lock();
             process_text(&c, prompt);
+            ai_net_unlock();
             continue;
         }
         if (xSemaphoreTake(rec_sem, 0) == pdTRUE) {
             voice_waiting = false;
             ai_cfg_t c;
             cfg_load(&c);
+            ai_net_lock();
             process_voice(&c);
+            ai_net_unlock();
             continue;
         }
         if (voice_waiting && esp_timer_get_time() - voice_t0 > 2500000) { /* the mic never handed the recording over */
@@ -495,7 +534,8 @@ void ai_start(void)
     jobs = xQueueCreate(1, AI_PROMPT);
     wifi_sem = xSemaphoreCreateBinary();
     rec_sem = xSemaphoreCreateBinary();
-    if (!jobs || !wifi_sem || !rec_sem) {
+    net_mutex = xSemaphoreCreateMutex();
+    if (!jobs || !wifi_sem || !rec_sem || !net_mutex) {
         ESP_LOGE(TAG, "no memory for the AI queue");
         return;
     }

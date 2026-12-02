@@ -10,6 +10,7 @@
                 pool <great> <good> <meh> | set <knob> <v> | feat <f> <0|1> | eco <0|1> | bat [clear] | demo <s> [i ...] | hist | names | tune
                 open <app> | home | btn <0|1> | meet | feed | play | sleep | wake | rare [mood] | game <0 won|1 lost|2 record> */
 #include "board.h"
+#include "gift.h"
 #include "esp_pm.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_app_desc.h"
@@ -193,14 +194,16 @@ static void json_str(char *b, size_t n, const char *s) /* a JSON string, quoted,
 
 static void config(void) /* @C: everything the settings page shows */
 {
-    static char b[1600], t[260];
-    int n = snprintf(b, sizeof b, "@C {\"ver\":\"%s\",\"power\":%d,\"bright\":%d,\"eco\":%d,\"theme\":%d,\"privacy\":%d,\"feat\":[",
-                     esp_app_get_description()->version, pip_power_after(), settings_brightness(), pip_eco_on(), theme_index(),
-                     phone_privacy());
+    static char b[2200], t[260];
+    int n = snprintf(b, sizeof b, "@C {\"ver\":\"%s\",\"power\":%d,\"deep\":%d,\"bright\":%d,\"eco\":%d,\"theme\":%d,\"privacy\":%d,\"feat\":[",
+                     esp_app_get_description()->version, pip_power_after(), settings_deep_min(), settings_brightness(), pip_eco_on(),
+                     theme_index(), phone_privacy());
     for (int f = 0; f < PIP_F_COUNT; f++) n += snprintf(b + n, sizeof b - n, "%s%d", f ? "," : "", pip_feature_on(f));
     const char *names[3] = {profile.first, profile.last, profile.org}, *keys[3] = {"first", "last", "org"};
     n += snprintf(b + n, sizeof b - n, "]");
     for (int i = 0; i < 3; i++) json_str(t, sizeof t, names[i]), n += snprintf(b + n, sizeof b - n, ",\"%s\":%s", keys[i], t);
+    json_str(t, sizeof t, gift_label());
+    n += snprintf(b + n, sizeof b - n, ",\"together\":%lld,\"next\":%lld,\"giftlabel\":%s", gift_together_ts(), gift_next_ts(), t);
     n += snprintf(b + n, sizeof b - n, ",\"links\":[");
     for (int i = 0; i < PROFILE_LINKS; i++) {
         const profile_link_t *l = &profile.link[i];
@@ -256,6 +259,9 @@ static void command(char *line)
     if (!strcmp(c, "config")) { config(); return; }
     if (!strcmp(c, "pm")) { esp_pm_dump_locks(stdout); return; } /* who keeps the chip awake */
     if (!strcmp(c, "ai")) { ai_command(n, arg); return; } /* WiFi/AI settings; no UI lock needed */
+    if (!strcmp(c, "tg")) { tg_command(n, arg); return; } /* the Telegram postman */
+    if (!strcmp(c, "gift")) { gift_command(n, arg); return; } /* the dates */
+    if (!strcmp(c, "wx")) { wx_command(n, arg); return; } /* the morning weather */
     if (!strcmp(c, "bat")) { if (n > 1 && !strcmp(arg[1], "clear")) batlog_clear(); batlog_dump(put); return; }
     ui_lock();
     if (!strcmp(c, "mood") && n > 1) pip_set_mood((int)a1);
@@ -275,6 +281,7 @@ static void command(char *line)
     else if (!strcmp(c, "power") && n > 1) pip_power((int)a1), settings_save();      /* seconds to sleep, 0 never */
     else if (!strcmp(c, "eco") && n > 1) pip_eco(a1 != 0), settings_save();              /* energy saving */
     else if (!strcmp(c, "bright") && n > 1) settings_bright((int)a1), settings_save(); /* % */
+    else if (!strcmp(c, "deep") && n > 1) settings_deep((int)a1); /* minutes; 0 never */
     else if (!strcmp(c, "privacy") && n > 1) phone_set_privacy((int)a1), settings_save();
     else if (!strcmp(c, "theme") && n > 1) shell_set_theme((int)a1);                   /* kept by main.c theme_keep */
     else if (!strcmp(c, "demo")) {
