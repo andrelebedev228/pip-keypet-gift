@@ -376,6 +376,10 @@ static void deep_sleep(void)
     ESP_LOGI(TAG, "deep sleep after %d min dark", deep_after);
     pet_save();
     gpio_set_level(BSP_POWER_AMP_IO, 0); /* the speaker amplifier off */
+    gpio_hold_en(BSP_POWER_AMP_IO);
+    gpio_set_level(BSP_LCD_TOUCH_RST, 1); /* keep the touch controller out of reset while the chip sleeps */
+    gpio_hold_en(BSP_LCD_TOUCH_RST);
+    gpio_deep_sleep_hold_en();
     gpio_set_pull_mode(BOOT_GPIO, GPIO_PULLUP_ONLY);
     gpio_set_pull_mode(BSP_LCD_TOUCH_INT, GPIO_PULLUP_ONLY);
     esp_sleep_enable_ext1_wakeup((1ULL << BOOT_GPIO) | (1ULL << BSP_LCD_TOUCH_INT), ESP_EXT1_WAKEUP_ANY_LOW);
@@ -838,6 +842,9 @@ static void refr_cb(lv_event_t *e)
 void app_main(void)
 {
     esp_sleep_wakeup_cause_t woke = esp_sleep_get_wakeup_cause();
+    gpio_deep_sleep_hold_dis(); /* release the pins held for deep sleep (amp off, touch reset high) */
+    gpio_hold_dis(BSP_POWER_AMP_IO);
+    gpio_hold_dis(BSP_LCD_TOUCH_RST);
     pm_start();
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
