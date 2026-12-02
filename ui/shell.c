@@ -682,7 +682,10 @@ void shell_button(int id)
 {
     bool dark = !pip_display_on();
     pip_seen();
-    if (dark) return; /* the press that wakes the screen does nothing else */
+    if (dark) { /* the bottom key is the AI shortcut even from a dark screen */
+        if (id == PIP_BTN_BOOT) shell_open("ai");
+        return;
+    }
     if (phone_button(id)) return; /* a call, the pairing or a banner answers first */
     lv_obj_t *now = lv_screen_active();
     if (now == sh.pip_scr) {
