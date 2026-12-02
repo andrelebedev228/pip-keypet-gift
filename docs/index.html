@@ -146,6 +146,7 @@ details p{margin:8px 0 0}
         <button id="ble">Без кабеля, по Bluetooth</button>
       </div>
       <p class="muted" style="margin:10px 0 0">Сейчас у Пипа одно BLE-соединение: если iPhone уже подключён, панель подключай по USB.</p>
+      <p class="muted" style="margin:6px 0 0">При подключении по кабелю Пип может один раз перезагрузиться — подожди 5 секунд, панель сама догонит.</p>
     </div>
 
     <nav id="tabs">
@@ -330,6 +331,7 @@ $('fwinfo').textContent = fw ? `В панели прошивка ${fw.version} �
 
 /* ---------- the link: a USB serial port (Web Serial) or Bluetooth ---------- */
 let port = null, reader = null, ble = null, bleq = Promise.resolve(), alive = 0, cfg = null;
+const connectedState = () => state(port ? 'По кабелю' : 'По Bluetooth', true);
 const enc = new TextEncoder();
 async function send(c) {
   if (port && port.writable) { const w = port.writable.getWriter(); await w.write(enc.encode(c + '\n')); w.releaseLock(); }
@@ -338,10 +340,11 @@ async function send(c) {
 function onLine(l) {
   if (l.startsWith('@S ')) {
     alive = Date.now();
+    connectedState(); /* after the boot caused by opening the port, clear any stale "no answer" */
     const s = JSON.parse(l.slice(3));
     $('mood').textContent = s.m;
     $('bat').textContent = s.bat >= 0 ? `${s.bat}%${s.ch ? ' · заряжается' : ''}` : '—';
-  } else if (l.startsWith('@C ')) { cfg = JSON.parse(l.slice(3)); fill(); }
+  } else if (l.startsWith('@C ')) { alive = Date.now(); cfg = JSON.parse(l.slice(3)); fill(); connectedState(); }
   else if (l.startsWith('@B ') && batRows) {
     if (l === '@B end') {
       const csv = 'seq,uptime_s,mv,percent,charging,usb,eco,screen_lit_percent\n' + batRows.map(r => {
@@ -378,7 +381,8 @@ async function openPort(p) {
   await port.open({baudRate: 115200});
   try { await port.setSignals({dataTerminalReady: false, requestToSend: false}); } catch (e) {}
   readLoop();
-  state('По кабелю', true);
+  alive = Date.now();
+  state('Пип загружается…', true); /* opening the port resets the chip once */
   /* opening the port may reset the keychain: ask until it answers (it boots in ~4 s) */
   cfg = null;
   const ask = setInterval(() => { if (cfg || !port) clearInterval(ask); else send('config'); }, 1000);
@@ -416,7 +420,7 @@ $('ble').onclick = async () => {
     send('config');
   } catch (e) { if (e.name !== 'NotFoundError') state('Bluetooth: ' + e.message, false); }
 };
-setInterval(() => { if ((port || ble) && Date.now() - alive > 4000 && alive) state('Пип не отвечает — переподключи', false); }, 1000);
+setInterval(() => { if ((port || ble) && Date.now() - alive > 10000 && alive) state('Пип не отвечает — переподключи', false); }, 1000);
 
 /* ---------- settings ---------- */
 for (const [f, name, note] of FEATS) $('feats').insertAdjacentHTML('beforeend',
