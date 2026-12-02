@@ -693,6 +693,7 @@ static void hold_fire(lv_timer_t *t)
 static void hold_arm(void)
 {
     sh.holding = true, sh.hold_voice = false;
+    ai_voice_begin(); /* record from the first millisecond; a short tap cancels it below */
     if (sh.hold) lv_timer_delete(sh.hold);
     sh.hold = lv_timer_create(hold_fire, 300, NULL);
     lv_timer_set_repeat_count(sh.hold, 1);
@@ -703,7 +704,7 @@ static void hold_done(void)
     sh.holding = false;
     if (sh.hold) lv_timer_delete(sh.hold), sh.hold = NULL;
     if (sh.hold_voice) ai_voice_hold_end();
-    else shell_open("ai");
+    else ai_voice_cancel(), shell_open("ai");
 }
 
 /* Top (PWR): Pip -> menu -> the app in the middle; apps may use it. Bottom (BOOT): Pip -> AI (the gift shortcut),
