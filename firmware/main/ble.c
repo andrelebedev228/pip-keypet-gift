@@ -657,6 +657,19 @@ static int64_t since[8]; /* when each connection came (handles are small numbers
 static struct ble_npl_callout claim;
 static void advertise(void);
 
+/* The phone's connection interval is the idle drain: a HID link at 15-30 ms keeps the radio busy all night. While the
+   screen sleeps ask for a 30-50 ms link with slave latency 10 (an effective 300-500 ms), while it is on for 15-30 ms.
+   The phone may refuse; the log says. */
+static void link_params(uint16_t conn, bool lit)
+{
+    struct ble_gap_upd_params p = lit
+        ? (struct ble_gap_upd_params){.itvl_min = 12, .itvl_max = 24, .latency = 0, .supervision_timeout = 400}
+        : (struct ble_gap_upd_params){.itvl_min = 24, .itvl_max = 40, .latency = 10, .supervision_timeout = 600};
+    int rc = ble_gap_update_params(conn, &p);
+    ESP_LOGI(TAG, "link %s: %u..%u ms, latency %u (%s)", lit ? "awake" : "idle", p.itvl_min * 5 / 4, p.itvl_max * 5 / 4,
+             p.latency, rc ? "refused" : "asked");
+}
+
 static void phone_take(uint16_t conn)
 {
     ble_npl_callout_stop(&claim);
@@ -669,6 +682,7 @@ static void phone_take(uint16_t conn)
     b = (typeof(b)){.own_addr = b.own_addr, .conn = conn, .connected = true};
     q_n = 0, fetching = false;
     ESP_LOGI(TAG, "connected");
+    link_params(conn, panel_on()); /* asleep: a slow link; awake: the phone's notifications and keys stay responsive */
     ble_gattc_exchange_mtu(b.conn, NULL, NULL);
     ble_gap_security_initiate(b.conn); /* bonded: just encrypts; new: the pairing dialog on the phone */
     advertise();                       /* the debug page may still come */
@@ -800,6 +814,13 @@ static int gap_event(struct ble_gap_event *e, void *arg)
         ble_npl_callout_reset(&claim, ble_npl_time_ms_to_ticks32(4000));
         advertise();
         break;
+    case BLE_GAP_EVENT_CONN_UPDATE: {
+        struct ble_gap_conn_desc d;
+        if (!ble_gap_conn_find(e->conn_update.conn_handle, &d))
+            ESP_LOGI(TAG, "link now %u ms, latency %u (%s)", d.conn_itvl * 5 / 4, d.conn_latency,
+                     e->conn_update.status ? "refused" : "ok");
+        break;
+    }
     case BLE_GAP_EVENT_DISCONNECT:
         if (e->disconnect.conn.conn_handle == dbg_conn) {
             dbg_conn = BLE_HS_CONN_HANDLE_NONE;
@@ -850,6 +871,7 @@ static int gap_event(struct ble_gap_event *e, void *arg)
         if (c == pending) phone_take(pending); /* the debug page never asks for encryption */
         if (c == pending2) pending2 = BLE_HS_CONN_HANDLE_NONE;
         ESP_LOGI(TAG, "encryption on");
+        if (b.connected && c == b.conn) link_params(c, panel_on()); /* now that it trusts us: the idle link */
         if (kind_of(c) > 0) decide(c, kind_of(c)); /* it said so when it connected */
         else who_is(c);                         /* a phone or a computer: it says so itself */
         break;
@@ -919,6 +941,12 @@ static void bt_act(int what)
 
 static bool up, quiet; /* the host started; asleep in energy saving: off the air */
 
+void ble_screen(bool lit)
+{
+    if (!up || !b.connected) return;
+    link_params(b.conn, lit);
+}
+
 void ble_quiet(bool q)
 {
     if (!up) return;
@@ -943,7 +971,8 @@ static void advertise(void)
     ble_gap_adv_set_data(adv, sizeof adv);
     ble_gap_adv_rsp_set_data(rsp, sizeof rsp);
     if (ble_gap_adv_active()) return;
-    struct ble_gap_adv_params p = {.conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN};
+    struct ble_gap_adv_params p = {.conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN,
+                                   .itvl_min = 400, .itvl_max = 800}; /* 250-500 ms: discovery is still quick, the air is quiet */
     int rc = ble_gap_adv_start(b.own_addr, NULL, BLE_HS_FOREVER, &p, gap_event, NULL);
     if (rc) ESP_LOGW(TAG, "advertising failed: %d", rc);
 }

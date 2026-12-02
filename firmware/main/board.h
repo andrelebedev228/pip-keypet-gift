@@ -8,6 +8,8 @@ extern int tz_min;    /* local time zone, minutes east of UTC; the iPhone sets i
 
 void ble_start(void); /* the iPhone link: ANCS notifications and calls, AMS music, CTS time */
 void ble_quiet(bool quiet); /* every link down and no advertising (saving energy while asleep); false: back on air */
+void ble_screen(bool lit); /* the panel woke or slept: ask the phone for a faster idling link only while it is on */
+bool panel_on(void);       /* the panel is on (not sleeping); for ble.c's first connection */
 void batlog_dump(void (*out)(const char *)); /* the battery log as "@B seq uptime_s mV % flags lit%" rows, then "@B end" */
 void batlog_clear(void);
 

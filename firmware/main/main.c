@@ -91,7 +91,7 @@ static void privacy_load(void)
 }
 
 /* The owner's settings and profile (the badge, the QR links), kept in NVS: what the panel changes */
-static int bright = 80; /* the panel's full brightness, % */
+static int bright = 50; /* the panel's full brightness, %: 80% is a torch indoors and costs the most after the face */
 static volatile bool bright_changed; /* the panel task applies it */
 int settings_brightness(void) { return bright; }
 void settings_bright(int pct) { bright = pct < 10 ? 10 : pct > 100 ? 100 : pct, bright_changed = true; }
@@ -176,7 +176,8 @@ static volatile int frames_sent;
 static int64_t render_start;
 static float render_ms; /* LVGL's own drawing, without waiting for the panel */ /* frames that reached the panel, for the status line */
 static float refr_ms; /* LVGL refresh time, see refr_cb */
-static volatile int panel_want = 100, panel_lit = 100; /* the screen: 0 off (asleep), 25 dimmed, 100; the panel task applies it */
+static volatile int panel_want = 100, panel_lit = 100; /* the screen: 0 off (asleep), 20 dimmed, 100; the panel task applies it */
+bool panel_on(void) { return panel_want > 0; }
 static float face_ms[3]; /* face draw: whole, this core's band, the worker's band (ms, smoothed) */
 static float refr_worst, face_worst; /* the slowest refresh and face draw since the last status line, ms */
 static const char *refr_worst_on = ""; /* the screen it was on */
@@ -376,8 +377,9 @@ static void sensors_task(void *arg)
     int64_t last = esp_timer_get_time(), last_log = last, last_save = last;
     int boot_prev = 1;
     float mic_peak = 0;
+    int period = 20; /* the accelerometer and the keys: 50 Hz awake, 10 Hz asleep (the chip may then sleep longer between polls) */
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(20));
+        vTaskDelay(pdMS_TO_TICKS(period));
         int64_t now = esp_timer_get_time();
         float dt = (now - last) / 1e6f, a[3], g[3];
         last = now;
@@ -401,7 +403,7 @@ static void sensors_task(void *arg)
         if (boot_prev && !boot) shell_button(PIP_BTN_BOOT);
         if (!boot_prev && boot) shell_button_up(PIP_BTN_BOOT); /* let go: the remote scrolls while it is held */
         if (pwr) shell_button(PIP_BTN_PWR);
-        if (power && now - last_bat > 2000000) last_bat = now, pmu_battery();
+        if (power && now - last_bat > (panel_want ? 2000000 : 10000000)) last_bat = now, pmu_battery();
         theme_keep();
         pip_info_t in;
         pip_get_info(&in);
@@ -410,11 +412,14 @@ static void sensors_task(void *arg)
         ui_unlock();
         boot_prev = boot;
         if (quiet != ble_off) ble_off = quiet, ble_quiet(quiet);
-        if (lit_held != (panel_want > 0)) lit_held = panel_want > 0, pm_lit(lit_held);
+        bool lit_now = panel_want > 0;
+        if (lit_held != lit_now) lit_held = lit_now, pm_lit(lit_held), ble_screen(lit_held);
+        period = lit_now ? 20 : 100;
         lit += panel_want > 0, ticks++;
-        if (now - last_batlog > 60000000) last_batlog = now, batlog_put(lit * 100 / ticks), lit = ticks = 0;
+        /* a row every 5 min: the 16 KB ring still holds about 3.5 days, and the flash is written five times less */
+        if (now - last_batlog > 300000000) last_batlog = now, batlog_put(lit * 100 / ticks), lit = ticks = 0;
 
-        if (now - last_log > 5000000) {
+        if (now - last_log > (lit_now ? 5000000 : 60000000)) {
             last_log = now;
             char note[96]; /* the developer HUD's last line: what only the board knows */
             snprintf(note, sizeof note, "озу %u К · psram %.1f М · лицо %.0f мс", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
@@ -660,8 +665,8 @@ static void lvgl_task(void *arg)
         ui_lock();
         uint32_t wait = lv_timer_handler();
         ui_unlock();
-        /* Pip's tick asks every 4 ms; dark, nothing is drawn, so 20 times a second lets the chip sleep between */
-        uint32_t cap = panel_lit ? 10 : 50;
+        /* Pip's tick asks every 8 ms; dark, nothing is drawn, so 10 times a second lets the chip sleep between wakes */
+        uint32_t cap = panel_lit ? 16 : 100;
         if (!panel_lit) wait = cap;
         vTaskDelay(pdMS_TO_TICKS(wait < 1 ? 1 : wait > cap ? cap : wait));
     }

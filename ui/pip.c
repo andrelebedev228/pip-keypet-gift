@@ -190,7 +190,7 @@ static struct {
     float micro_x, micro_y, next_micro;
     bool touching, petting;
     float fx, fy, path, frame_ms;
-    uint32_t last_tick, press_tick, last_draw;
+    uint32_t last_tick, press_tick, last_draw, last_seen_ms;
     bool eco;
 } s = {.bat_pct = -1, .intro = -1, .last_bang = -10}; /* the battery is unknown until the power chip says */
 
@@ -229,9 +229,19 @@ static int mood_voice(int mood)
 #define FEAT(f) (!(s.feat_off >> (f) & 1))
 #define HEARS(f) (FEAT(f) && !s.eco) /* listening for breath or bangs keeps the mic on: off when saving energy */
 #define ECO_FRAME_MS 50 /* energy saving: at most 20 frames a second (the face is most of the battery after the panel) */
+#define ACTIVE_FRAME_MS 16 /* 60 fps: a finger on the glass, a reaction, the waking-up intro */
+#define CALM_FRAME_MS 33   /* 30 fps: alive, but the eyes are not worth two cores at full speed for long */
 void pip_eco(bool on) { s.eco = on; }
 bool pip_eco_on(void) { return s.eco; }
-bool pip_mic_wanted(void) { return HEARS(PIP_F_BLOW) || HEARS(PIP_F_NOISE); }
+/* The face is the battery after the panel. Full rate only while something is happening; otherwise 30 fps (20 in eco).
+   The same idea as the tick timer below, but honest about what is on screen: a reaction or a touch is worth 60 fps. */
+static uint32_t frame_gap(void)
+{
+    if (s.eco) return ECO_FRAME_MS;
+    if (s.touching || s.react_mood >= 0 || s.intro >= 0 || lv_tick_elaps(s.last_seen_ms) < 4000) return ACTIVE_FRAME_MS;
+    return CALM_FRAME_MS;
+}
+bool pip_mic_wanted(void) { return !s.dark && (HEARS(PIP_F_BLOW) || HEARS(PIP_F_NOISE)); }
 void pip_feature(int f, bool on) { s.feat_off = on ? s.feat_off & ~(1u << f) : s.feat_off | 1u << f; }
 bool pip_feature_on(int f) { return FEAT(f); }
 void *pip_pet(void) { return &s.pet; }
@@ -245,6 +255,7 @@ static void say(int sound)
 
 static void react(int mood, float secs, const char *name)
 {
+    s.last_seen_ms = lv_tick_get(); /* a reaction is worth full frame rate */
     bool fresh = mood != s.react_mood || name != s.react_name;
     s.react_mood = mood;
     s.react_left = secs;
@@ -285,7 +296,7 @@ void pip_time(int64_t now, int tz_min)
 
 /* the battery is his dinner: plugged in he cheers up and eats, a little every reading, until the charger goes */
 void pip_shake_ok(bool ok) { s.no_shakes = !ok; }
-void pip_wake_up(void) { s.intro = 0, s.open.x = 0, s.open.v = 0; }
+void pip_wake_up(void) { s.intro = 0, s.open.x = 0, s.open.v = 0, s.last_seen_ms = lv_tick_get(); }
 
 void pip_battery(int pct, bool charging)
 {
@@ -348,12 +359,13 @@ static struct {
 void pip_power(int seconds) { pw.after = seconds < 0 ? 0 : seconds, pw.idle = 0; }
 int pip_power_after(void) { return pw.after; }
 void pip_hold_awake(bool on) { pw.hold = on; }
-int pip_display_level(void) { return s.dark ? 0 : pw.dim ? 25 : 100; }
+int pip_display_level(void) { return s.dark ? 0 : pw.dim ? 20 : 100; }
 
 static void light_up(void)
 {
     pw.idle = 0, pw.dozed = pw.dim = false;
     s.dark = false;
+    s.last_seen_ms = lv_tick_get(); /* just woke: a few seconds of full frame rate */
     s.dark_in = s.imu.face_down && FEAT(PIP_F_FACEDOWN) ? DARK_AGAIN_S : 0;
 }
 
@@ -974,7 +986,7 @@ static void tick_cb(lv_timer_t *t)
             frame_took((float)lv_tick_elaps(s.last_swap));
             s.last_swap = lv_tick_get();
         }
-        if (s.eco && lv_tick_elaps(s.last_draw) < ECO_FRAME_MS) return; /* the cores rest until the next frame is due */
+        if (lv_tick_elaps(s.last_draw) < frame_gap()) return; /* the cores rest until the next frame is due */
         s.last_draw = lv_tick_get();
         s.rface = s.face; /* this moment's eyes, drawn over what the back canvas held two frames ago */
         memcpy(s.rface.drawn, s.back_rects, sizeof s.rface.drawn);
@@ -982,7 +994,7 @@ static void tick_cb(lv_timer_t *t)
         face_start(&s.rface, (uint16_t *)s.back->data, SCR, SCR);
         return;
     }
-    if (s.eco && lv_tick_elaps(s.last_draw) < ECO_FRAME_MS) return;
+    if (lv_tick_elaps(s.last_draw) < frame_gap()) return;
     s.last_draw = lv_tick_get();
     face_rect_t was[4];
     memcpy(was, s.face.drawn, sizeof was);
@@ -1092,7 +1104,8 @@ void pip_create(lv_obj_t *parent)
     s.blink_t = -1;
     s.next_blink = 2;
     s.last_tick = lv_tick_get();
-    lv_timer_create(tick_cb, face_start ? 4 : 16, NULL); /* in the background mode a finished frame is picked up quickly */
+    s.last_seen_ms = s.last_tick;
+    lv_timer_create(tick_cb, face_start ? 8 : 16, NULL); /* 8 ms: a finished background frame is picked up promptly (60 fps needs 16) */
 }
 
 void pip_glance(float x, float y, float secs)
