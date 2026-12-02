@@ -1,0 +1,606 @@
+/* Пип AI over WiFi on demand: no app on the phone, no server of our own.
+   A request wakes the WiFi, asks an OpenAI-compatible endpoint (Groq by default), shows a short answer with a mood,
+   and lets the radio sleep again. The URL, model and key live in NVS (the panel sets them), so changing provider is
+   a setting, not a reflash. */
+#include "ai.h"
+#include "board.h"
+#include "cJSON.h"
+#include "esp_crt_bundle.h"
+#include "esp_event.h"
+#include "esp_heap_caps.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_netif.h"
+#include "esp_sntp.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "nvs.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static const char *TAG = "ai";
+
+#define AI_SSID 33
+#define AI_PASS 65
+#define AI_KEY 160
+#define AI_URL 192
+#define AI_MODEL 65
+#define AI_NAME 33
+#define AI_FACTS 257
+#define AI_STT 192
+#define AI_PROMPT 240
+#define AI_REC_SECONDS 8
+
+typedef struct {
+    char ssid[AI_SSID], pass[AI_PASS], key[AI_KEY], url[AI_URL], model[AI_MODEL], name[AI_NAME], facts[AI_FACTS], stt[AI_STT];
+} ai_cfg_t;
+
+static QueueHandle_t jobs;
+static SemaphoreHandle_t wifi_sem, rec_sem;
+static int16_t *rec_buf; /* PSRAM: 8 s of 16 kHz mono */
+static volatile int rec_len; /* samples */
+static volatile bool recording, rec_stop, voice_waiting;
+static int64_t voice_t0;
+static bool wifi_ready;
+static volatile int wifi_result; /* 0: waiting, 1: got an IP, -1: failed */
+
+static void cfg_str(nvs_handle_t h, const char *key, char *dst, size_t n)
+{
+    size_t len = n;
+    if (nvs_get_str(h, key, dst, &len) != ESP_OK) dst[0] = 0;
+}
+
+static void cfg_load(ai_cfg_t *c)
+{
+    memset(c, 0, sizeof *c);
+    snprintf(c->url, sizeof c->url, "%s", "https://api.groq.com/openai/v1/chat/completions");
+    snprintf(c->model, sizeof c->model, "%s", "openai/gpt-oss-20b");
+    snprintf(c->stt, sizeof c->stt, "%s", "https://api.groq.com/openai/v1/audio/transcriptions");
+    nvs_handle_t h;
+    if (nvs_open("keypet", NVS_READONLY, &h) != ESP_OK) return;
+    cfg_str(h, "ai_ssid", c->ssid, sizeof c->ssid);
+    cfg_str(h, "ai_pass", c->pass, sizeof c->pass);
+    cfg_str(h, "ai_key", c->key, sizeof c->key);
+    cfg_str(h, "ai_url", c->url, sizeof c->url);
+    cfg_str(h, "ai_model", c->model, sizeof c->model);
+    cfg_str(h, "ai_name", c->name, sizeof c->name);
+    cfg_str(h, "ai_facts", c->facts, sizeof c->facts);
+    cfg_str(h, "ai_stt", c->stt, sizeof c->stt);
+    nvs_close(h);
+}
+
+static void cfg_put(const char *key, const char *val)
+{
+    nvs_handle_t h;
+    if (nvs_open("keypet", NVS_READWRITE, &h) != ESP_OK) return;
+    if (nvs_set_str(h, key, val) == ESP_OK) nvs_commit(h);
+    nvs_close(h);
+}
+
+static void url_decode(char *s)
+{
+    char *d = s;
+    for (; *s; s++) {
+        if (*s == '+') *d++ = ' ';
+        else if (*s == '%' && s[1] && s[2]) {
+            char hex[3] = {s[1], s[2], 0};
+            *d++ = (char)strtol(hex, NULL, 16);
+            s += 2;
+        } else *d++ = *s;
+    }
+    *d = 0;
+}
+
+static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg, (void)data;
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        wifi_result = -1;
+        xSemaphoreGive(wifi_sem);
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        wifi_result = 1;
+        xSemaphoreGive(wifi_sem);
+    }
+}
+
+/* Radio on for a few seconds: connect to the saved network, wait for an address, and let the caller switch it off. */
+static bool wifi_on(const ai_cfg_t *c, char *err, size_t errn)
+{
+    if (!wifi_ready) {
+        esp_err_t e = esp_netif_init();
+        if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
+            snprintf(err, errn, "сеть не поднялась");
+            return false;
+        }
+        e = esp_event_loop_create_default();
+        if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
+            snprintf(err, errn, "события сети");
+            return false;
+        }
+        esp_netif_create_default_wifi_sta();
+        wifi_init_config_t ic = WIFI_INIT_CONFIG_DEFAULT();
+        if (esp_wifi_init(&ic) != ESP_OK) {
+            snprintf(err, errn, "WiFi не запустился");
+            return false;
+        }
+        esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL);
+        esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL);
+        esp_wifi_set_mode(WIFI_MODE_STA);
+        esp_wifi_set_storage(WIFI_STORAGE_RAM);
+        esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+        wifi_ready = true;
+    }
+    wifi_config_t wc = {0};
+    strncpy((char *)wc.sta.ssid, c->ssid, sizeof wc.sta.ssid - 1);
+    strncpy((char *)wc.sta.password, c->pass, sizeof wc.sta.password - 1);
+    wc.sta.threshold.authmode = c->pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    esp_wifi_set_config(WIFI_IF_STA, &wc);
+    wifi_result = 0;
+    xSemaphoreTake(wifi_sem, 0);
+    esp_wifi_start();
+    esp_wifi_disconnect(); /* a link left over from a previous request */
+    esp_wifi_connect();
+    if (xSemaphoreTake(wifi_sem, pdMS_TO_TICKS(15000)) != pdTRUE || wifi_result != 1) {
+        snprintf(err, errn, "нет сети «%s»", c->ssid);
+        esp_wifi_stop();
+        return false;
+    }
+    ESP_LOGI(TAG, "WiFi up: %s", c->ssid);
+    return true;
+}
+
+static void wifi_off(void)
+{
+    if (wifi_ready) esp_wifi_stop();
+}
+
+/* TLS checks the certificate's dates: without a clock there is no HTTPS. The phone usually sets it; NTP is the fallback. */
+static void clock_ensure(void)
+{
+    if (time(NULL) > 1735689600) return;
+    esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
+    esp_sntp_setservername(0, "pool.ntp.org");
+    esp_sntp_init();
+    for (int i = 0; i < 40 && time(NULL) <= 1735689600; i++) vTaskDelay(pdMS_TO_TICKS(100));
+    esp_sntp_stop();
+}
+
+static const char *json_str(const cJSON *o, const char *key)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, key);
+    return cJSON_IsString(v) ? v->valuestring : NULL;
+}
+
+/* The model answers in JSON: one short line and a mood name the face already knows. */
+static bool parse_reply(const char *body, char **text, char *mood, size_t mood_n, char *err, size_t errn)
+{
+    cJSON *r = cJSON_Parse(body);
+    if (!r) {
+        snprintf(err, errn, "ответ не разобрать");
+        return false;
+    }
+    const cJSON *choices = cJSON_GetObjectItemCaseSensitive(r, "choices");
+    const cJSON *first = cJSON_IsArray(choices) ? cJSON_GetArrayItem(choices, 0) : NULL;
+    const cJSON *msg = first ? cJSON_GetObjectItemCaseSensitive(first, "message") : NULL;
+    const char *content = msg ? json_str(msg, "content") : NULL;
+    if (!content) {
+        const cJSON *error = cJSON_GetObjectItemCaseSensitive(r, "error");
+        const char *m = error ? json_str(error, "message") : NULL;
+        snprintf(err, errn, "%s", m ? m : "пустой ответ");
+        cJSON_Delete(r);
+        return false;
+    }
+    /* Some providers wrap JSON in ``` or add a sentence: take the outermost { ... } and try that. */
+    const char *brace = strchr(content, '{');
+    const char *end = brace ? strrchr(brace, '}') : NULL;
+    char *json = (char *)content;
+    char *copy = NULL;
+    if (brace && end && end > brace) {
+        size_t n = (size_t)(end - brace + 1);
+        copy = malloc(n + 1);
+        if (copy) memcpy(copy, brace, n), copy[n] = 0, json = copy;
+    }
+    cJSON *inner = cJSON_Parse(json);
+    const char *reply = inner ? json_str(inner, "reply") : NULL;
+    const char *m = inner ? json_str(inner, "mood") : NULL;
+    if (reply && *reply) {
+        *text = strdup(reply);
+        snprintf(mood, mood_n, "%s", m ? m : "happy");
+    } else {
+        *text = strdup(content); /* a model that ignored the JSON request still says something */
+        snprintf(mood, mood_n, "%s", "happy");
+    }
+    cJSON_Delete(inner);
+    cJSON_Delete(r);
+    free(copy);
+    return *text != NULL;
+}
+
+static bool ai_http(const ai_cfg_t *c, const char *prompt, char **text, char *mood, size_t mood_n, char *err, size_t errn)
+{
+    char sys[1100];
+    snprintf(sys, sizeof sys,
+             "Ты — Пип, маленький тёплый питомец в круглом брелоке. Твоя хозяйка — %s. "
+             "Ты немного ворчливый, но очень любишь её, заботишься и скучаешь. "
+             "Отвечай по-русски, одной-двумя короткими фразами, не длиннее 140 символов. "
+             "Без эмодзи, без markdown, без списков. Не выдумывай факты о ней. "
+             "%s%s%s"
+             "Верни ТОЛЬКО JSON: {\"reply\":\"твой ответ\",\"mood\":\"одно слово\"}. "
+             "mood — одно из: neutral, happy, love, sad, curious, sleepy, surprised, shy, content, comfy, cheeky, yes, no, puzzled, hurt, lonely, gloomy.",
+             c->name[0] ? c->name : "твоя хозяйка",
+             c->facts[0] ? "Что ты помнишь о ней: " : "", c->facts, c->facts[0] ? ". " : "");
+
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        snprintf(err, errn, "нет памяти");
+        return false;
+    }
+    cJSON_AddStringToObject(root, "model", c->model);
+    cJSON *msgs = cJSON_AddArrayToObject(root, "messages");
+    cJSON *m1 = cJSON_CreateObject(), *m2 = cJSON_CreateObject();
+    cJSON_AddStringToObject(m1, "role", "system"), cJSON_AddStringToObject(m1, "content", sys);
+    cJSON_AddStringToObject(m2, "role", "user"), cJSON_AddStringToObject(m2, "content", prompt);
+    cJSON_AddItemToArray(msgs, m1), cJSON_AddItemToArray(msgs, m2);
+    cJSON_AddNumberToObject(root, "temperature", 0.8);
+    cJSON_AddNumberToObject(root, "max_tokens", 300);
+    char *body = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!body) {
+        snprintf(err, errn, "запрос не собрался");
+        return false;
+    }
+
+    esp_http_client_config_t hc = {
+        .url = c->url,
+        .method = HTTP_METHOD_POST,
+        .timeout_ms = 25000,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .buffer_size = 2048,
+        .buffer_size_tx = 2048,
+    };
+    esp_http_client_handle_t h = esp_http_client_init(&hc);
+    if (!h) {
+        free(body);
+        snprintf(err, errn, "HTTPS не открылся");
+        return false;
+    }
+    char auth[AI_KEY + 16];
+    snprintf(auth, sizeof auth, "Bearer %s", c->key);
+    esp_http_client_set_header(h, "Content-Type", "application/json");
+    esp_http_client_set_header(h, "Authorization", auth);
+    int blen = (int)strlen(body);
+    bool opened = esp_http_client_open(h, blen) == ESP_OK;
+    if (opened) {
+        esp_http_client_write(h, body, blen);
+        esp_http_client_fetch_headers(h);
+    }
+    free(body);
+    if (!opened) {
+        esp_http_client_cleanup(h);
+        snprintf(err, errn, "нет связи");
+        return false;
+    }
+    int status = esp_http_client_get_status_code(h);
+    char *resp = malloc(4096); /* the task stack is small; the body lives in PSRAM */
+    if (!resp) {
+        esp_http_client_close(h);
+        esp_http_client_cleanup(h);
+        snprintf(err, errn, "нет памяти");
+        return false;
+    }
+    int n = 0;
+    while (n < 4095) {
+        int r = esp_http_client_read(h, resp + n, 4095 - n);
+        if (r <= 0) break;
+        n += r;
+    }
+    resp[n] = 0;
+    esp_http_client_close(h);
+    esp_http_client_cleanup(h);
+    if (status < 200 || status >= 300) {
+        snprintf(err, errn, "%s", status == 401 || status == 403 ? "ключ не подошёл"
+                                : status == 429               ? "лимит, попробуй позже"
+                                : status >= 500               ? "сервер недоступен"
+                                                              : "API");
+        if (status != 401 && status != 403 && status != 429 && status < 500) snprintf(err, errn, "API %d", status);
+        free(resp);
+        return false;
+    }
+    if (!n) {
+        snprintf(err, errn, "пустой ответ");
+        free(resp);
+        return false;
+    }
+    bool ok = parse_reply(resp, text, mood, mood_n, err, errn);
+    free(resp);
+    return ok;
+}
+
+static bool http_write_all(esp_http_client_handle_t h, const void *data, int n)
+{
+    const char *p = data;
+    while (n > 0) {
+        int w = esp_http_client_write(h, p, n);
+        if (w <= 0) return false;
+        p += w, n -= w;
+    }
+    return true;
+}
+
+static void put32(uint8_t *p, uint32_t v) { p[0] = v, p[1] = v >> 8, p[2] = v >> 16, p[3] = v >> 24; }
+static void put16(uint8_t *p, uint16_t v) { p[0] = v, p[1] = v >> 8; }
+
+static void wav_header(uint8_t *h, uint32_t data)
+{
+    memcpy(h, "RIFF", 4), put32(h + 4, 36 + data), memcpy(h + 8, "WAVEfmt ", 8);
+    put32(h + 16, 16), put16(h + 20, 1), put16(h + 22, 1), put32(h + 24, 16000);
+    put32(h + 28, 32000), put16(h + 32, 2), put16(h + 34, 16);
+    memcpy(h + 36, "data", 4), put32(h + 40, data);
+}
+
+/* Whisper through Groq: a WAV in a multipart body, a transcript out. The recording stays in PSRAM; only the HTTP
+   client's small buffers are internal. */
+static bool ai_stt(const ai_cfg_t *c, const int16_t *pcm, int samples, char **text, char *err, size_t errn)
+{
+    const char *b = "----PipVoice7Q2";
+    char head[512];
+    int hl = snprintf(head, sizeof head,
+                      "--%s\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-large-v3-turbo\r\n"
+                      "--%s\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nru\r\n"
+                      "--%s\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n"
+                      "--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\n"
+                      "Content-Type: audio/wav\r\n\r\n",
+                      b, b, b, b);
+    char foot[64];
+    int fl = snprintf(foot, sizeof foot, "\r\n--%s--\r\n", b);
+    uint8_t wav[44];
+    wav_header(wav, (uint32_t)samples * 2);
+    int total = hl + 44 + samples * 2 + fl;
+
+    esp_http_client_config_t hc = {.url = c->stt,
+                                   .method = HTTP_METHOD_POST,
+                                   .timeout_ms = 30000,
+                                   .crt_bundle_attach = esp_crt_bundle_attach,
+                                   .buffer_size = 2048,
+                                   .buffer_size_tx = 2048};
+    esp_http_client_handle_t h = esp_http_client_init(&hc);
+    if (!h) {
+        snprintf(err, errn, "HTTPS не открылся");
+        return false;
+    }
+    char ct[96], auth[AI_KEY + 16];
+    snprintf(ct, sizeof ct, "multipart/form-data; boundary=%s", b);
+    snprintf(auth, sizeof auth, "Bearer %s", c->key);
+    esp_http_client_set_header(h, "Content-Type", ct);
+    esp_http_client_set_header(h, "Authorization", auth);
+    bool ok = esp_http_client_open(h, total) == ESP_OK;
+    if (ok) ok = http_write_all(h, head, hl) && http_write_all(h, wav, 44) &&
+                 http_write_all(h, pcm, samples * 2) && http_write_all(h, foot, fl);
+    if (!ok) {
+        esp_http_client_cleanup(h);
+        snprintf(err, errn, "голос не ушёл");
+        return false;
+    }
+    esp_http_client_fetch_headers(h);
+    int status = esp_http_client_get_status_code(h);
+    char resp[2048];
+    int n = 0;
+    while (n < (int)sizeof resp - 1) {
+        int r = esp_http_client_read(h, resp + n, (int)sizeof resp - 1 - n);
+        if (r <= 0) break;
+        n += r;
+    }
+    resp[n] = 0;
+    esp_http_client_close(h);
+    esp_http_client_cleanup(h);
+    if (status < 200 || status >= 300) {
+        snprintf(err, errn, "%s", status == 401 || status == 403 ? "ключ не подошёл"
+                                : status == 429               ? "лимит, попробуй позже"
+                                                              : "распознавание недоступно");
+        return false;
+    }
+    cJSON *r = cJSON_Parse(resp);
+    const char *t = r ? json_str(r, "text") : NULL;
+    if (!t || !*t) {
+        cJSON_Delete(r);
+        snprintf(err, errn, "не расслышал");
+        return false;
+    }
+    *text = strdup(t);
+    cJSON_Delete(r);
+    return *text != NULL;
+}
+
+static void reply_and_log(char *text, const char *mood, const char *err)
+{
+    ui_lock();
+    if (text) ai_reply(text, mood);
+    else ai_error(err);
+    ui_unlock();
+    ESP_LOGI(TAG, "%s: %s", text ? "reply" : "error", text ? text : err);
+    free(text);
+}
+
+static void process_text(const ai_cfg_t *c, const char *prompt)
+{
+    char err[96] = "не получилось", mood[24] = "";
+    char *text = NULL;
+    if (!c->ssid[0]) snprintf(err, sizeof err, "нет WiFi в настройках");
+    else if (!c->key[0]) snprintf(err, sizeof err, "нет ключа API");
+    else if (wifi_on(c, err, sizeof err)) {
+        clock_ensure();
+        bool ok = ai_http(c, prompt, &text, mood, sizeof mood, err, sizeof err);
+        wifi_off();
+        if (!ok) text = NULL;
+    }
+    reply_and_log(text, mood, err);
+}
+
+static void process_voice(const ai_cfg_t *c)
+{
+    char err[96] = "не получилось", mood[24] = "";
+    char *text = NULL;
+    int n = rec_len;
+    rec_len = 0;
+    if (n < 16000 / 4) snprintf(err, sizeof err, "слишком коротко");
+    else if (!c->ssid[0]) snprintf(err, sizeof err, "нет WiFi в настройках");
+    else if (!c->key[0]) snprintf(err, sizeof err, "нет ключа API");
+    else if (wifi_on(c, err, sizeof err)) {
+        clock_ensure();
+        char *heard = NULL;
+        if (ai_stt(c, rec_buf, n, &heard, err, sizeof err)) {
+            ESP_LOGI(TAG, "heard: %s", heard);
+            if (!ai_http(c, heard, &text, mood, sizeof mood, err, sizeof err)) text = NULL;
+            free(heard);
+        }
+        wifi_off();
+    }
+    reply_and_log(text, mood, err);
+}
+
+static void ai_task(void *arg)
+{
+    (void)arg;
+    char prompt[AI_PROMPT];
+    for (;;) {
+        if (xQueueReceive(jobs, prompt, pdMS_TO_TICKS(50)) == pdTRUE) {
+            ai_cfg_t c;
+            cfg_load(&c);
+            process_text(&c, prompt);
+            continue;
+        }
+        if (xSemaphoreTake(rec_sem, 0) == pdTRUE) {
+            voice_waiting = false;
+            ai_cfg_t c;
+            cfg_load(&c);
+            process_voice(&c);
+            continue;
+        }
+        if (voice_waiting && esp_timer_get_time() - voice_t0 > 2500000) { /* the mic never handed the recording over */
+            voice_waiting = false, recording = false, rec_stop = false, rec_len = 0;
+            reply_and_log(NULL, "", "микрофон не ответил");
+        }
+    }
+}
+
+void ai_start(void)
+{
+    if (jobs) return;
+    jobs = xQueueCreate(1, AI_PROMPT);
+    wifi_sem = xSemaphoreCreateBinary();
+    rec_sem = xSemaphoreCreateBinary();
+    if (!jobs || !wifi_sem || !rec_sem) {
+        ESP_LOGE(TAG, "no memory for the AI queue");
+        return;
+    }
+    xTaskCreate(ai_task, "ai", 8192, NULL, 3, NULL);
+}
+
+void ai_ask(const char *prompt)
+{
+    if (!prompt || !*prompt) return;
+    if (!jobs) {
+        ui_lock();
+        ai_error("AI не запущен");
+        ui_unlock();
+        return;
+    }
+    char p[AI_PROMPT];
+    snprintf(p, sizeof p, "%s", prompt);
+    if (xQueueSend(jobs, p, 0) != pdTRUE) {
+        ui_lock();
+        ai_error("Пип уже думает");
+        ui_unlock();
+    }
+}
+
+/* ---------- voice: the mic task feeds 20 ms blocks here while the key is held ---------- */
+bool ai_recording(void) { return recording; }
+
+void ai_record_feed(const int16_t *s, int n)
+{
+    if (!recording) return;
+    int have = rec_len, room = AI_REC_SECONDS * 16000 - have;
+    if (n > room) n = room;
+    if (n > 0) memcpy(rec_buf + have, s, (size_t)n * sizeof *s), rec_len = have + n;
+    if (rec_len >= AI_REC_SECONDS * 16000) recording = false, rec_stop = true;
+}
+
+void ai_record_poll(void)
+{
+    if (rec_stop) rec_stop = false, xSemaphoreGive(rec_sem);
+}
+
+void ai_voice_begin(void)
+{
+    if (recording) return;
+    if (!rec_buf) rec_buf = heap_caps_malloc(AI_REC_SECONDS * 16000 * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+    if (!rec_buf) {
+        ui_lock();
+        ai_error("нет памяти под голос");
+        ui_unlock();
+        return;
+    }
+    rec_len = 0, rec_stop = false, recording = true, voice_waiting = false;
+    xSemaphoreTake(rec_sem, 0); /* no stale take */
+}
+
+void ai_voice_end(void)
+{
+    if (!recording) return; /* the 8 s limit already handed it over */
+    if (rec_len < 16000 / 4) {
+        recording = false, rec_stop = false;
+        ui_lock();
+        ai_error("слишком коротко");
+        ui_unlock();
+        return;
+    }
+    recording = false, rec_stop = true, voice_waiting = true, voice_t0 = esp_timer_get_time();
+}
+
+void ai_voice_cancel(void)
+{
+    recording = false, rec_stop = false, voice_waiting = false, rec_len = 0;
+    if (rec_sem) xSemaphoreTake(rec_sem, 0); /* a finished take nobody needs */
+}
+
+void ai_command(int n, char **arg)
+{
+    if (n < 2) {
+        ai_cfg_t c;
+        cfg_load(&c);
+        printf("ai: ssid=\"%s\" %s, key=%s, model=%s, url=%s, stt=%s, name=\"%s\"\n", c.ssid, c.pass[0] ? "с паролем" : "без пароля",
+               c.key[0] ? "есть" : "нет", c.model, c.url, c.stt, c.name);
+        return;
+    }
+    const char *sub = arg[1];
+    if (!strcmp(sub, "ssid") && n > 2) url_decode(arg[2]), cfg_put("ai_ssid", arg[2]), printf("ai: ssid сохранён\n");
+    else if (!strcmp(sub, "pass") && n > 2) url_decode(arg[2]), cfg_put("ai_pass", arg[2]), printf("ai: пароль сохранён\n");
+    else if (!strcmp(sub, "key") && n > 2) cfg_put("ai_key", arg[2]), printf("ai: ключ сохранён\n");
+    else if (!strcmp(sub, "url") && n > 2) cfg_put("ai_url", arg[2]), printf("ai: адрес сохранён\n");
+    else if (!strcmp(sub, "model") && n > 2) cfg_put("ai_model", arg[2]), printf("ai: модель сохранена\n");
+    else if (!strcmp(sub, "stt") && n > 2) cfg_put("ai_stt", arg[2]), printf("ai: адрес распознавания сохранён\n");
+    else if (!strcmp(sub, "name") && n > 2) url_decode(arg[2]), cfg_put("ai_name", arg[2]), printf("ai: имя сохранено\n");
+    else if (!strcmp(sub, "facts") && n > 2) {
+        char facts[AI_FACTS] = "";
+        for (int i = 2; i < n; i++) {
+            url_decode(arg[i]);
+            if (strlen(facts) + strlen(arg[i]) + 2 < sizeof facts) strcat(facts, i > 2 ? " " : ""), strcat(facts, arg[i]);
+        }
+        cfg_put("ai_facts", facts), printf("ai: факты сохранены\n");
+    } else if (!strcmp(sub, "test")) ai_ask("Представься одной короткой фразой и скажи, что ты рядом.");
+    else if (!strcmp(sub, "ask") && n > 2) {
+        char q[AI_PROMPT] = "";
+        for (int i = 2; i < n; i++) {
+            url_decode(arg[i]);
+            if (strlen(q) + strlen(arg[i]) + 2 < sizeof q) strcat(q, i > 2 ? " " : ""), strcat(q, arg[i]);
+        }
+        ai_ask(q);
+    } else printf("ai: ssid|pass|key|url|model|stt|name|facts|test|ask\n");
+}

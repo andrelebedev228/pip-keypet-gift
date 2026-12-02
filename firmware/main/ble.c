@@ -682,7 +682,6 @@ static void phone_take(uint16_t conn)
     b = (typeof(b)){.own_addr = b.own_addr, .conn = conn, .connected = true};
     q_n = 0, fetching = false;
     ESP_LOGI(TAG, "connected");
-    link_params(conn, panel_on()); /* asleep: a slow link; awake: the phone's notifications and keys stay responsive */
     ble_gattc_exchange_mtu(b.conn, NULL, NULL);
     ble_gap_security_initiate(b.conn); /* bonded: just encrypts; new: the pairing dialog on the phone */
     advertise();                       /* the debug page may still come */

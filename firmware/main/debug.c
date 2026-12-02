@@ -87,7 +87,7 @@ static void put(const char *s) /* to USB, and to the page over Bluetooth when it
 
 void debug_line(char *line)
 {
-    char l[160];
+    char l[320];
     snprintf(l, sizeof l, "%s", line);
     if (ble_lines) xQueueSend(ble_lines, l, 0);
 }
@@ -255,6 +255,7 @@ static void command(char *line)
     if (!strcmp(c, "tune")) { tune(); return; }
     if (!strcmp(c, "config")) { config(); return; }
     if (!strcmp(c, "pm")) { esp_pm_dump_locks(stdout); return; } /* who keeps the chip awake */
+    if (!strcmp(c, "ai")) { ai_command(n, arg); return; } /* WiFi/AI settings; no UI lock needed */
     if (!strcmp(c, "bat")) { if (n > 1 && !strcmp(arg[1], "clear")) batlog_clear(); batlog_dump(put); return; }
     ui_lock();
     if (!strcmp(c, "mood") && n > 1) pip_set_mood((int)a1);
@@ -301,10 +302,10 @@ static void debug_task(void *arg)
     (void)arg;
     usb_serial_jtag_driver_config_t cfg = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
     cfg.rx_buffer_size = 512;
-    ble_lines = xQueueCreateWithCaps(8, 160, MALLOC_CAP_SPIRAM); /* internal RAM is the scarce one */
+    ble_lines = xQueueCreateWithCaps(8, 320, MALLOC_CAP_SPIRAM); /* internal RAM is the scarce one */
     hist_load();
     if (usb_serial_jtag_driver_install(&cfg) != ESP_OK) vTaskDelete(NULL);
-    static char line[200];
+    static char line[320];
     int len = 0;
     int64_t next_status = 0, next_hist = 0;
     for (;;) {
@@ -314,7 +315,7 @@ static void debug_task(void *arg)
             if (buf[i] == '\n') line[len] = 0, command(line), len = 0;
             else if (len < (int)sizeof line - 1) line[len++] = (char)buf[i];
         }
-        char bl[160];
+        char bl[320];
         while (xQueueReceive(ble_lines, bl, 0)) command(bl);
         int64_t now = esp_timer_get_time();
         if (now >= next_status) next_status = now + 1000000, status();

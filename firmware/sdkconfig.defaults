@@ -60,3 +60,7 @@ CONFIG_BT_CTRL_LPCLK_SEL_MAIN_XTAL=y
 CONFIG_BT_CTRL_MAIN_XTAL_PU_DURING_LIGHT_SLEEP=y
 # keep the CPU powered in light sleep: its retention buffer costs internal RAM
 # CONFIG_PM_POWER_DOWN_CPU_IN_LIGHT_SLEEP is not set
+
+# WiFi + TLS for AI: internal RAM is the scarce one, so the WiFi/LWIP and mbedTLS buffers go to PSRAM when possible
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y

@@ -1,6 +1,7 @@
 /* What the board glue in main.c shares with ble.c. */
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 
 void ui_lock(void);   /* LVGL is not thread-safe: every touch of the UI from another task goes inside */
 void ui_unlock(void);
@@ -14,6 +15,11 @@ void batlog_dump(void (*out)(const char *)); /* the battery log as "@B seq uptim
 void batlog_clear(void);
 
 void debug_start(void);
+void ai_start(void);                  /* the WiFi-on-demand AI worker */
+void ai_command(int n, char **arg);   /* ai ssid|pass|key|url|model|stt|name|facts|test|ask */
+bool ai_recording(void);              /* the AI app is holding the key: the mic feeds it, not the meter */
+void ai_record_feed(const int16_t *s, int n);
+void ai_record_poll(void);            /* the mic task lets the AI task know the recording is finished */
 void settings_save(void);       /* power, features, brightness, privacy into NVS */
 void settings_bright(int pct);  /* the panel's full brightness, 10..100 */
 int settings_brightness(void);

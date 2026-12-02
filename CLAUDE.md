@@ -97,6 +97,15 @@ held + the gyroscope = pointer, a tap = click. The music app sends media keys to
 In the sim the computer is `fakephone.c` too (event `X0/1/2`, `B<s>` holds the bottom key; the status ends with
 `host=… nexts=… prevs=… clicks=… mx=… my=… scroll=… media=…`).
 
+**AI** (`ui/ai.c` + `firmware/main/ai.c`): the "Пип AI" app asks an OpenAI-compatible endpoint over WiFi on demand.
+The host wakes WiFi, does HTTPS (Groq by default: `openai/gpt-oss-20b`, Whisper for voice), asks for JSON
+`{reply, mood}` and calls `ai_reply()` under `ui_lock`; the mood goes through `pip_react`. Settings (SSID, password,
+key, URL, model, STT URL, name, facts) live in NVS and are set from the panel or `ai ssid|pass|key|url|model|stt|name|facts`
+over the debug link; the key is never in git. Voice: the UI holds "Говори", `mic_task` feeds 8 s of 16 kHz PCM into
+PSRAM (`ai_record_feed`), then a multipart WAV goes to Whisper and the transcript to the LLM. The simulator's
+`sim/fake_ai.c` answers at once. WiFi/LWIP and mbedTLS buffers go to PSRAM (`sdkconfig.defaults`); the app image is
+~2.5 MB of the 4 MB slot.
+
 **Board display port** (firmware/main/main.c): own LVGL port, DIRECT mode into one PSRAM frame buffer
 (RGB565_SWAPPED), flush waits for the panel's TE pulse and streams dirty rows in 8 KB DMA chunks at 80 MHz QSPI;
 LVGL on core 0, the face renderer splits rows across both cores (hot loops in IRAM, `-O2`). Pip's canvas is drawn in

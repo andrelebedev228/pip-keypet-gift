@@ -467,7 +467,13 @@ static void mic_task(void *arg)
     static int16_t buf[AUDIO_RATE / 50];
     bool open = true;
     for (int k = 0;; k++) {
-        if (k % 25 == 0) { /* twice a second: does anyone listen? (Pip's breath and bangs, the noise meter) */
+        ai_record_poll(); /* finished a recording: the AI task takes it from here */
+        bool rec = ai_recording();
+        if (rec && !open) { /* a held "говори": open the mic now, not on the next half-second check */
+            open = esp_codec_dev_open(mic, &fs) == ESP_CODEC_DEV_OK, esp_codec_dev_set_in_gain(mic, MIC_GAIN_DB);
+            ESP_LOGI(TAG, "microphone %s for a voice question", open ? "on" : "off");
+        }
+        if (k % 25 == 0 && !rec) { /* twice a second: does anyone listen? (Pip's breath and bangs, the noise meter) */
             ui_lock();
             bool want = pip_mic_wanted() || !strcmp(shell_where(), "noise");
             ui_unlock();
@@ -478,8 +484,10 @@ static void mic_task(void *arg)
             }
         }
         if (!open) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
-        if (esp_codec_dev_read(mic, buf, sizeof buf) == ESP_CODEC_DEV_OK) mic_feed(buf, AUDIO_RATE / 50, AUDIO_RATE);
-        else vTaskDelay(pdMS_TO_TICKS(20));
+        if (esp_codec_dev_read(mic, buf, sizeof buf) == ESP_CODEC_DEV_OK) {
+            if (rec) ai_record_feed(buf, AUDIO_RATE / 50);
+            else mic_feed(buf, AUDIO_RATE / 50, AUDIO_RATE);
+        } else vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
 
@@ -845,5 +853,6 @@ void app_main(void)
     xTaskCreate(sensors_task, "sensors", 4096, NULL, 5, NULL);
     xTaskCreate(audio_task, "audio", 4096, NULL, 6, NULL);
     ble_start();
+    ai_start();
     debug_start();
 }

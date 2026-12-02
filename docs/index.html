@@ -68,7 +68,7 @@ button:disabled{opacity:.45;cursor:default}
 :focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 label,.lbl{display:block;font-size:13px;color:var(--dim);margin:0 0 4px}
-input[type=text],input[type=url],select{width:100%;font:inherit;font-size:15px;color:var(--text);background:#0d0d0f;border:1px solid var(--line);border-radius:10px;padding:9px 12px;min-height:44px}
+input[type=text],input[type=url],input[type=password],select{width:100%;font:inherit;font-size:15px;color:var(--text);background:#0d0d0f;border:1px solid var(--line);border-radius:10px;padding:9px 12px;min-height:44px}
 input:focus,select:focus{border-color:var(--acc);outline:none}
 input[type=range]{width:100%;accent-color:var(--acc)}
 .fields{display:grid;grid-template-columns:1fr 1fr;gap:12px}
@@ -216,6 +216,26 @@ details p{margin:8px 0 0}
             <select id="theme"><option value="1">Приборка — строгое, с оранжевым</option><option value="3">Диагностика — ретро-терминал</option></select></div>
         </div>
 
+
+        <div class="card wide">
+          <h3>Пип AI <b>· WiFi по требованию</b></h3>
+          <p class="muted">Пип подключается к этой сети только на время вопроса; нужна сеть 2.4 ГГц. Пустые поля не меняются. Ключ хранится в брелоке; настраивать лучше по USB.</p>
+          <div class="row">
+            <input type="text" id="aiSsid" placeholder="WiFi" maxlength="32" style="flex:1 1 220px" autocomplete="off">
+            <input type="password" id="aiPass" placeholder="пароль WiFi" maxlength="64" style="flex:1 1 220px" autocomplete="new-password">
+          </div>
+          <div class="row">
+            <input type="text" id="aiKey" placeholder="API key (Groq)" maxlength="120" style="flex:2 1 320px" autocomplete="off">
+            <input type="text" id="aiModel" placeholder="openai/gpt-oss-20b" maxlength="60" style="flex:1 1 200px" autocomplete="off">
+          </div>
+          <div class="row">
+            <input type="text" id="aiUrl" placeholder="https://api.groq.com/openai/v1/chat/completions" maxlength="180" style="flex:2 1 320px" autocomplete="off">
+            <input type="text" id="aiName" placeholder="её имя" maxlength="32" style="flex:1 1 160px" autocomplete="off">
+          </div>
+          <div class="row"><input type="text" id="aiFacts" placeholder="что помнить: любит ромашки, не любит кофе" maxlength="100" autocomplete="off"></div>
+          <div class="row"><button class="main" id="aiSave">Сохранить</button><button id="aiTest">Проверить</button><span class="saved" id="aiSaved">Сохранено</span></div>
+        </div>
+
         <div class="card">
           <h3>Уведомления с iPhone</h3>
           <div><label for="privacy">Что видно на экране брелока</label>
@@ -307,7 +327,7 @@ let port = null, reader = null, ble = null, bleq = Promise.resolve(), alive = 0,
 const enc = new TextEncoder();
 async function send(c) {
   if (port && port.writable) { const w = port.writable.getWriter(); await w.write(enc.encode(c + '\n')); w.releaseLock(); }
-  else if (ble) { bleq = bleq.then(() => ble.writeValueWithoutResponse(enc.encode(c + '\n'))).catch(() => {}); return bleq; }
+  else if (ble) { bleq = bleq.then(async () => { const b = enc.encode(c + '\n'); for (let i = 0; i < b.length; i += 20) await ble.writeValueWithoutResponse(b.slice(i, i + 20)); }).catch(() => {}); return bleq; }
 }
 function onLine(l) {
   if (l.startsWith('@S ')) {
@@ -417,6 +437,23 @@ function fill() {
   $('needlink').textContent = 'Изменения сохраняются в самом брелоке сразу.';
 }
 const flashSaved = id => { $(id).classList.add('show'); setTimeout(() => $(id).classList.remove('show'), 1500); };
+$('aiSave').onclick = async () => {
+  const cmds = [];
+  const ssid = $('aiSsid').value.trim(), pass = $('aiPass').value, key = $('aiKey').value.trim();
+  const url = $('aiUrl').value.trim(), model = $('aiModel').value.trim(), name = $('aiName').value.trim();
+  const facts = $('aiFacts').value.trim();
+  if (ssid) cmds.push('ai ssid ' + encodeURIComponent(ssid));
+  if (pass) cmds.push('ai pass ' + encodeURIComponent(pass));
+  if (key) cmds.push('ai key ' + key);
+  if (url) cmds.push('ai url ' + url);
+  if (model) cmds.push('ai model ' + model);
+  if (name) cmds.push('ai name ' + encodeURIComponent(name));
+  if (facts) cmds.push('ai facts ' + encodeURIComponent(facts));
+  for (const c of cmds) await send(c);
+  $('aiKey').value = '';
+  flashSaved('aiSaved');
+};
+$('aiTest').onclick = async () => { await send('open ai'); await send('ai test'); };
 $('saveName').onclick = () => { send(`name ${clean($('first').value)}|${clean($('last').value)}|${clean($('org').value)}`); flashSaved('savedName'); };
 $('saveLinks').onclick = async () => {
   for (let i = 0; i < 4; i++) await send(`link ${i} ${clean($('ls' + i).value)}|${clean($('lh' + i).value)}|${clean($('lu' + i).value)}`);
