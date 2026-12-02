@@ -146,7 +146,7 @@ details p{margin:8px 0 0}
         <button id="ble">Без кабеля, по Bluetooth</button>
       </div>
       <p class="muted" style="margin:10px 0 0">Сейчас у Пипа одно BLE-соединение: если iPhone уже подключён, панель подключай по USB.</p>
-      <p class="muted" style="margin:6px 0 0">При подключении по кабелю Пип может один раз перезагрузиться — подожди 5 секунд, панель сама догонит.</p>
+      <p class="muted" style="margin:6px 0 0">Панель открывает порт, не трогая DTR/RTS: Пип не перезагружается при подключении.</p>
     </div>
 
     <nav id="tabs">
@@ -379,10 +379,11 @@ async function readLoop() {
 async function openPort(p) {
   port = p;
   await port.open({baudRate: 115200});
-  try { await port.setSignals({dataTerminalReady: false, requestToSend: false}); } catch (e) {}
+  /* Do NOT touch DTR/RTS here: setting them to false was resetting the S3 through its auto-reset circuit.
+     Opening the port and leaving the lines alone keeps Pip running. */
   readLoop();
   alive = Date.now();
-  state('Пип загружается…', true); /* opening the port resets the chip once */
+  state('По кабелю', true);
   /* opening the port may reset the keychain: ask until it answers (it boots in ~4 s) */
   cfg = null;
   const ask = setInterval(() => { if (cfg || !port) clearInterval(ask); else send('config'); }, 1000);
