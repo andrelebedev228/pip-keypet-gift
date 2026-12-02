@@ -395,6 +395,7 @@ async function openPort(p) {
   } catch (e) {}
   alive = Date.now();
   state('Порт открыт, жду Пипа…', true);
+  setTimeout(() => { if (port && !reader) readLoop(); }, 600); /* the reset may have ended the first read loop */
   /* opening the port may reset the keychain: ask until it answers (it boots in ~4 s) */
   cfg = null;
   const ask = setInterval(() => { if (cfg || !port) clearInterval(ask); else send('config'); }, 1000);
