@@ -1,6 +1,7 @@
 /* The iPhone apps and overlays, laid out after the "Диагностика" canvas boards (iPhone row).
    The model is filled by the host through phone.h; commands go back through phone_on_command(). */
 #include "phone.h"
+#include "ai.h"
 #include "doodle.h"
 #include "pip.h"
 #include "shell.h"
@@ -905,6 +906,215 @@ void phone_volume(float v) /* while the finger is on it ours wins: the phone's e
     ph.vol_phone = fmaxf(0, fminf(1, v));
     if (!(mu.vol_until && (int32_t)(mu.vol_until - lv_tick_get()) > 0)) ph.vol = ph.vol_phone;
     mu_update(NULL);
+}
+
+/* ================= the pill under Pip's face: what the phone is doing ================= */
+/* While the phone is linked, the newest unread notification or the playing track sits in the arc below his face.
+   The face itself is untouched; a tap opens the matching app. Both compete for the same pill: every 6 seconds
+   they take turns while both are there. */
+enum { GL_NONE, GL_MUSIC, GL_NOTIFY };
+#define GL_X 85
+#define GL_Y 346
+#define GL_W 296
+#define GL_H 62
+#define GL_BAR_W 274
+
+static struct {
+    lv_obj_t *card, *bars[3], *badge, *badge_lbl, *top, *bottom, *line, *fill;
+    lv_timer_t *timer;
+    int kind, unread_at, prog_px;
+    uint32_t rotate_at;
+    char top_s[96], bottom_s[176];
+} gl;
+
+static void glance_y_exec(void *o, int32_t v) { lv_obj_set_y((lv_obj_t *)o, v); }
+
+static void glance_tap(lv_event_t *e)
+{
+    (void)e;
+    if (gl.kind == GL_MUSIC) shell_open("music");
+    else if (gl.kind == GL_NOTIFY) {
+        ph.open_uid = 0;
+        for (int i = 0; i < ph.n; i++)
+            if (ph.notes[i].unread) {
+                ph.open_uid = ph.notes[i].uid;
+                break;
+            }
+        shell_open("notify"); /* opens straight at that note */
+    }
+}
+
+static void glance_style(int kind)
+{
+    bool music = kind == GL_MUSIC;
+    lv_obj_set_style_bg_opa(gl.card, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(gl.card, 0, 0);
+    lv_obj_set_flag(gl.top, LV_OBJ_FLAG_HIDDEN, false);
+    lv_obj_set_flag(gl.bottom, LV_OBJ_FLAG_HIDDEN, false);
+    lv_obj_set_style_text_font(gl.top, music ? th->small : th->tiny_bold, 0);
+    lv_obj_set_style_text_color(gl.top, lv_color_hex(music ? th->text : th->dim), 0);
+    lv_obj_set_y(gl.top, music ? 6 : 9);
+    lv_obj_set_style_text_font(gl.bottom, music ? th->tiny : th->small, 0);
+    lv_obj_set_style_text_color(gl.bottom, lv_color_hex(music ? th->dim : th->text), 0);
+    lv_obj_set_y(gl.bottom, music ? 31 : 28);
+    for (int i = 0; i < 3; i++) lv_obj_set_flag(gl.bars[i], LV_OBJ_FLAG_HIDDEN, !music);
+    lv_obj_set_flag(gl.badge, LV_OBJ_FLAG_HIDDEN, music);
+    lv_obj_set_flag(gl.line, LV_OBJ_FLAG_HIDDEN, !music);
+}
+
+static void glance_enter(void)
+{
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, gl.card);
+    lv_anim_set_exec_cb(&a, glance_y_exec);
+    lv_anim_set_values(&a, GL_Y + 12, GL_Y);
+    lv_anim_set_duration(&a, 170);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
+}
+
+static void glance_tick(lv_timer_t *t)
+{
+    (void)t;
+    bool pip_screen = !strcmp(shell_where(), "pip");
+    bool show = pip_screen && ph.link == PHONE_ON && !ai_present() && pip_display_level() != 1;
+    int unread = 0, first = -1;
+    for (int i = 0; i < ph.n; i++)
+        if (ph.notes[i].unread) {
+            if (first < 0) first = i;
+            unread++;
+        }
+    bool music = show && ph.tr.has && ph.tr.playing;
+    bool notes = show && first >= 0;
+    int kind = GL_NONE;
+    if (music && notes) {
+        /* both want the pill: they take turns every few seconds */
+        if (!gl.rotate_at || lv_tick_elaps(gl.rotate_at) >= 6000) {
+            gl.rotate_at = lv_tick_get();
+            kind = gl.kind == GL_MUSIC ? GL_NOTIFY : GL_MUSIC;
+        } else kind = gl.kind == GL_NOTIFY ? GL_NOTIFY : GL_MUSIC;
+    } else if (music) kind = GL_MUSIC;
+    else if (notes) kind = GL_NOTIFY;
+    if (kind != GL_MUSIC && kind != GL_NOTIFY) gl.rotate_at = 0;
+    if (kind != gl.kind) {
+        gl.kind = kind;
+        gl.unread_at = -1;
+        gl.prog_px = -1;
+        gl.top_s[0] = gl.bottom_s[0] = 0;
+        lv_obj_set_flag(gl.card, LV_OBJ_FLAG_HIDDEN, kind == GL_NONE);
+        if (kind == GL_NONE) return;
+        glance_style(kind);
+        glance_enter();
+    }
+    if (kind == GL_NONE) return;
+    if (kind == GL_MUSIC) {
+        if (strcmp(gl.top_s, ph.tr.title)) {
+            snprintf(gl.top_s, sizeof gl.top_s, "%s", ph.tr.title[0] ? ph.tr.title : "Музыка");
+            lv_label_set_text(gl.top, gl.top_s);
+        }
+        if (strcmp(gl.bottom_s, ph.tr.artist)) {
+            snprintf(gl.bottom_s, sizeof gl.bottom_s, "%s", ph.tr.artist[0] ? ph.tr.artist : "играет");
+            lv_label_set_text(gl.bottom, gl.bottom_s);
+        }
+        for (int i = 0; i < 3; i++) {
+            int p = (int)((lv_tick_get() / 130 + (uint32_t)i * 4) % 12);
+            lv_obj_set_height(gl.bars[i], 8 + (p < 6 ? p : 12 - p) * 3);
+            lv_obj_set_y(gl.bars[i], GL_H - 14 - lv_obj_get_height(gl.bars[i]));
+        }
+        int px = 0;
+        if (ph.tr.dur > 0) {
+            float f = track_pos() / (float)ph.tr.dur;
+            px = 4 + (int)((GL_BAR_W - 4) * fmaxf(0, fminf(1, f)));
+        }
+        if (px != gl.prog_px) {
+            gl.prog_px = px;
+            lv_obj_set_width(gl.fill, px);
+            lv_obj_set_flag(gl.fill, LV_OBJ_FLAG_HIDDEN, px == 0);
+        }
+    } else {
+        if (first >= 0 && gl.unread_at != unread) {
+            gl.unread_at = unread;
+            char b[8];
+            snprintf(b, sizeof b, "%d", unread > 99 ? 99 : unread);
+            lv_label_set_text(gl.badge_lbl, b);
+        }
+        const note_t *n = first >= 0 ? &ph.notes[first] : NULL;
+        char top[96] = "";
+        if (n) snprintf(top, sizeof top, "%s · %02d:%02d", n->app[0] ? n->app : "Уведомление", n->hour, n->min);
+        if (strcmp(gl.top_s, top)) {
+            snprintf(gl.top_s, sizeof gl.top_s, "%s", top);
+            lv_label_set_text(gl.top, gl.top_s);
+        }
+        const char *text = n ? glance_title(n) : "";
+        if (strcmp(gl.bottom_s, text)) {
+            snprintf(gl.bottom_s, sizeof gl.bottom_s, "%s", text);
+            lv_label_set_text(gl.bottom, gl.bottom_s);
+        }
+    }
+}
+
+void phone_glance_attach(lv_obj_t *scr)
+{
+    memset(&gl, 0, sizeof gl);
+    gl.unread_at = gl.prog_px = -1;
+    lv_obj_t *c = gl.card = lv_obj_create(scr);
+    lv_obj_remove_style_all(c);
+    lv_obj_set_pos(c, GL_X, GL_Y);
+    lv_obj_set_size(c, GL_W, GL_H);
+    lv_obj_set_style_radius(c, TH_TERMINAL ? 0 : 18, 0);
+    lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(c, glance_tap, LV_EVENT_CLICKED, NULL);
+
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t *b = gl.bars[i] = lv_obj_create(c);
+        lv_obj_remove_style_all(b);
+        lv_obj_set_size(b, 6, 8);
+        lv_obj_set_pos(b, 14 + i * 9, GL_H - 22);
+        lv_obj_set_style_radius(b, 3, 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(th->accent), 0);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+        lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    }
+    gl.badge = lv_obj_create(c);
+    lv_obj_remove_style_all(gl.badge);
+    lv_obj_set_size(gl.badge, 30, 30);
+    lv_obj_set_pos(gl.badge, 13, 16);
+    lv_obj_set_style_radius(gl.badge, TH_TERMINAL ? 4 : LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(gl.badge, lv_color_hex(th->accent), 0);
+    lv_obj_set_style_bg_opa(gl.badge, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(gl.badge, LV_OBJ_FLAG_CLICKABLE);
+    gl.badge_lbl = th_text(gl.badge, th->tiny_bold, th->bg, "1");
+    lv_obj_center(gl.badge_lbl);
+
+    gl.top = th_text_at(c, th->small, th->text, "", 52, 6);
+    lv_obj_set_width(gl.top, GL_W - 52 - 12);
+    lv_label_set_long_mode(gl.top, LV_LABEL_LONG_DOT);
+    gl.bottom = th_text_at(c, th->tiny, th->dim, "", 52, 31);
+    lv_obj_set_width(gl.bottom, GL_W - 52 - 12);
+    lv_label_set_long_mode(gl.bottom, LV_LABEL_LONG_DOT);
+
+    gl.line = lv_obj_create(c);
+    lv_obj_remove_style_all(gl.line);
+    lv_obj_set_pos(gl.line, 11, GL_H - 7);
+    lv_obj_set_size(gl.line, GL_BAR_W, 3);
+    lv_obj_set_style_radius(gl.line, 2, 0);
+    lv_obj_set_style_bg_color(gl.line, lv_color_hex(th->faint), 0);
+    lv_obj_set_style_bg_opa(gl.line, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(gl.line, LV_OBJ_FLAG_CLICKABLE);
+    gl.fill = lv_obj_create(gl.line);
+    lv_obj_remove_style_all(gl.fill);
+    lv_obj_set_pos(gl.fill, 0, 0);
+    lv_obj_set_size(gl.fill, 0, 3);
+    lv_obj_set_style_radius(gl.fill, 2, 0);
+    lv_obj_set_style_bg_color(gl.fill, lv_color_hex(th->accent), 0);
+    lv_obj_set_style_bg_opa(gl.fill, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(gl.fill, LV_OBJ_FLAG_CLICKABLE);
+
+    gl.kind = GL_NONE;
+    lv_obj_add_flag(c, LV_OBJ_FLAG_HIDDEN);
+    gl.timer = lv_timer_create(glance_tick, 120, NULL);
 }
 
 /* ================= camera: the phone's shutter, now or after a countdown ================= */

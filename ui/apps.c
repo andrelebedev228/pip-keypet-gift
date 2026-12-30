@@ -664,10 +664,10 @@ static void meter_set(meter_t *m, float v)
 }
 
 static struct {
-    meter_t m[5];
-    lv_obj_t *state, *grid, *vals[5];
-    th_cell_t tc[5 * 12 + 20];
-    int shown[5], want[5], nbody, nsound;
+    meter_t m[4];
+    lv_obj_t *state, *grid, *vals[4];
+    th_cell_t tc[4 * 12 + 32];
+    int shown[4], want[4], nbody, nsound;
     lv_timer_t *timer, *fill;
 } care EXT_RAM_BSS_ATTR;
 
@@ -675,7 +675,7 @@ static struct {
 static void care_fill(lv_timer_t *t)
 {
     (void)t;
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 4; i++) {
         if (care.shown[i] == care.want[i]) continue;
         care.shown[i] += care.shown[i] < care.want[i] ? 1 : -1;
         for (int k = 0; k < 12; k++) th_cell_set(care.grid, &care.tc[i * 12 + k], k < care.shown[i] ? th->text : th->off);
@@ -684,7 +684,7 @@ static void care_fill(lv_timer_t *t)
 
 static void care_sound_cells(void) /* the speaker always, its waves only when the sound is on */
 {
-    for (int k = 60 + care.nbody; k < 60 + care.nsound; k++) th_cell_set(care.grid, &care.tc[k], voice_volume() > 0 ? th->text : TH_NONE);
+    for (int k = 48 + care.nbody; k < 48 + care.nsound; k++) th_cell_set(care.grid, &care.tc[k], voice_volume() > 0 ? th->text : TH_NONE);
 }
 
 static void care_tick(lv_timer_t *t)
@@ -692,9 +692,9 @@ static void care_tick(lv_timer_t *t)
     (void)t;
     pip_info_t in;
     pip_get_info(&in);
-    float v[5] = {in.food, in.energy, in.fun, in.love, in.walk};
+    float v[4] = {in.food, in.energy, in.fun, in.love};
     if (TH_TERMINAL) {
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < 4; i++) {
             care.want[i] = (int)lroundf(v[i] * 12);
             lv_label_set_text_fmt(care.vals[i], "%d%%", (int)(v[i] * 100));
             lv_obj_set_style_text_color(care.vals[i], lv_color_hex(v[i] < 0.25f ? th->dim : th->text), 0);
@@ -704,9 +704,9 @@ static void care_tick(lv_timer_t *t)
         lv_label_set_text(care.state, th_label(s));
         return;
     }
-    for (int i = 0; i < 5; i++) meter_set(&care.m[i], v[i]);
+    for (int i = 0; i < 4; i++) meter_set(&care.m[i], v[i]);
     char s[64];
-    snprintf(s, sizeof s, "%s, шагов: %d", in.asleep ? "спит" : "не спит", in.steps);
+    snprintf(s, sizeof s, "%s", in.asleep ? "спит" : "не спит");
     lv_label_set_text(care.state, th_label(s));
 }
 
@@ -730,8 +730,8 @@ static void care_open_term(lv_obj_t *scr, const char *const *names)
 {
     th_header(scr, "пип-01 // забота", 40);
     care.state = th_text_at(scr, th->tiny, th->dim, "", -1, 89);
-    for (int i = 0; i < 5; i++) {
-        int y = 128 + i * 30;
+    for (int i = 0; i < 4; i++) {
+        int y = 132 + i * 38;
         th_text_at(scr, th->tiny, th->dim, names[i], 86, y - 2);
         care.vals[i] = th_text_at(scr, th->tiny, th->text, "", 334, y - 2);
         lv_obj_set_width(care.vals[i], 48);
@@ -746,9 +746,9 @@ static void care_open_term(lv_obj_t *scr, const char *const *names)
     /* a speaker in 4 px cells inside the outlined button; its waves go when the sound is off */
     static const char *const speaker[] = {"0001", "0011", "1111", "1111", "1111", "0011", "0001"},
                              *const waves[] = {"01", "00", "10", "10", "10", "00", "01"};
-    care.nbody = th_pattern(care.tc + 60, speaker, 7, 341, 297, 5, 4, th->text);
-    care.nsound = care.nbody + th_pattern(care.tc + 60 + care.nbody, waves, 7, 366, 297, 5, 4, th->text);
-    care.grid = th_cells(scr, care.tc, 60 + care.nsound);
+    care.nbody = th_pattern(care.tc + 48, speaker, 7, 341, 297, 5, 4, th->text);
+    care.nsound = care.nbody + th_pattern(care.tc + 48 + care.nbody, waves, 7, 366, 297, 5, 4, th->text);
+    care.grid = th_cells(scr, care.tc, 48 + care.nsound);
     care_sound_cells();
     th_footer(scr, TH_DOWN " назад", 365);
     care.fill = lv_timer_create(care_fill, 40, NULL);
@@ -756,7 +756,7 @@ static void care_open_term(lv_obj_t *scr, const char *const *names)
 
 static void care_open(lv_obj_t *scr)
 {
-    static const char *const names[5] = {"Еда", "Энергия", "Веселье", "Внимание", "Прогулки"};
+    static const char *const names[4] = {"Еда", "Энергия", "Веселье", "Внимание"};
     if (TH_TERMINAL) {
         care_open_term(scr, names);
         care_tick(NULL);
@@ -764,11 +764,11 @@ static void care_open(lv_obj_t *scr)
         return;
     }
     /* Apple tints each need with a system colour; the other themes use one ink */
-    static const uint32_t apple[5] = {0xFF9230, 0x30D158, 0xFF375F, 0x3CD3FE, 0x0091FF};
+    static const uint32_t apple[4] = {0xFF9230, 0x30D158, 0xFF375F, 0x3CD3FE};
     lv_obj_t *title = th_text(scr, th->body, th == &themes[TH_APPLE] ? 0x30D158 : th->text, "Пип");
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 40);
-    for (int i = 0; i < 5; i++) {
-        int y = 96 + i * 40;
+    for (int i = 0; i < 4; i++) {
+        int y = 108 + i * 46;
         lv_obj_t *l = th_text(scr, th->small, th->dim, names[i]);
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_LEFT, 0);
         lv_obj_set_pos(l, 62, y);
@@ -1039,11 +1039,12 @@ static void mz_fill(float x0, float y0, float x1, float y1) /* a rectangle, its 
     }
 }
 
+static float mz_r[MAZE_MAX * MAZE_MAX * 2 + MAZE_MAX * 2][4] EXT_RAM_BSS_ATTR;
 static void mz_draw(void)
 {
-    static float r[MAZE_MAX * MAZE_MAX * 2 + MAZE_MAX * 2][4];
+    float (*r)[4] = mz_r;
     lv_draw_buf_clear(mz_buf, NULL);
-    int n = maze_rects(&mz.m, r, sizeof r / sizeof r[0]);
+    int n = maze_rects(&mz.m, r, sizeof mz_r / sizeof mz_r[0]);
     const float o = (MZ_IMG - MZ_SIDE) / 2.0f; /* the maze's corner in the image */
     for (int k = 0; k < n; k++) {
         float x0 = r[k][0] + o, y0 = r[k][1] + o, x1 = r[k][2] + o, y1 = r[k][3] + o;
@@ -2280,11 +2281,156 @@ static void dc_open(lv_obj_t *scr)
 
 /* ================= the list: the first one sits in the middle of the honeycomb ================= */
 
+static void choose_face(lv_event_t *e)
+{
+    pip_set_cat((intptr_t)lv_event_get_user_data(e)!=0);
+    shell_home();
+}
+
+static void face_select(lv_obj_t *scr)
+{
+    lv_obj_t *title=th_text(scr,th->body,th->text,"Лицо Пипа");
+    lv_obj_align(title,LV_ALIGN_TOP_MID,0,80);
+    for(int i=0;i<2;i++){
+        lv_obj_t *b=th_button(scr,i?"Обычное":"Кошачье",pip_cat()==!i,choose_face);
+        lv_obj_remove_event_cb(b,choose_face);
+        lv_obj_add_event_cb(b,choose_face,LV_EVENT_CLICKED,(void *)(intptr_t)!i);
+        lv_obj_set_size(b,250,62);
+        lv_obj_align(b,LV_ALIGN_TOP_MID,0,153+i*82);
+    }
+    lv_obj_t *tip=th_text(scr,th->small,th->dim,"Выбор сохранится");
+    lv_obj_align(tip,LV_ALIGN_TOP_MID,0,338);
+}
+
+/* Settings screens share a single timer, destroyed whenever the page closes. */
+static struct {
+    lv_timer_t *timer;
+    lv_obj_t *screen,*summary,*line,*action,*toggle,*kb,*field,*title;
+    int page,editing;
+    char name[33];
+} prefs;
+
+static void settings_close(void)
+{
+    if(prefs.timer)lv_timer_delete(prefs.timer);
+    if(prefs.page==2 && wake_training) wake_action(0);
+    memset(&prefs,0,sizeof prefs);
+}
+
+static void settings_refresh(lv_timer_t *timer)
+{
+    (void)timer;
+    if(prefs.editing)return;
+    const char *line,*summary,*action,*toggle;
+    if(prefs.page==1){
+        summary=*net_name?net_name:"Сеть не выбрана";
+        line=net_note;
+        action=net_busy?"Проверяю...":"Проверить сеть";
+        toggle="Сменить сеть";
+    }else{
+        summary=wake_training?"Обучение":wake_enabled?"Пип • включено":"Пип • выключено";
+        line=!wake_usb?"Подключи зарядку":wake_note;
+        action=wake_training?"Отмена":wake_trained?"Обучить заново":"Обучить";
+        toggle=wake_enabled?"Выключить":"Включить";
+    }
+    lv_label_set_text(prefs.summary,summary);
+    lv_label_set_text(prefs.line,line);
+    lv_label_set_text(lv_obj_get_child(prefs.action,0),th_label(action));
+    lv_label_set_text(lv_obj_get_child(prefs.toggle,0),th_label(toggle));
+    lv_obj_set_state(prefs.action,LV_STATE_DISABLED,prefs.page==1?net_busy:!wake_usb);
+    lv_obj_set_state(prefs.toggle,LV_STATE_DISABLED,prefs.page==1?net_busy:wake_training);
+}
+
+static void edit_done(lv_event_t *e)
+{
+    const char *value=lv_textarea_get_text(prefs.field);
+    if(lv_event_get_code(e)==LV_EVENT_READY){
+        if(prefs.editing==1){
+            if(!*value||strlen(value)>32){lv_label_set_text(prefs.title,"Имя сети до 32 байт");return;}
+            strcpy(prefs.name,value);
+            prefs.editing=2;
+            lv_label_set_text(prefs.title,"Пароль WiFi");
+            lv_textarea_set_text(prefs.field,"");
+            lv_textarea_set_password_mode(prefs.field,true);
+            lv_textarea_set_max_length(prefs.field,63);
+            return;
+        }
+        if(*value && (strlen(value)<8 || strlen(value)>63)){
+            lv_label_set_text(prefs.title,"Пароль 8–63 знака");return;
+        }
+        net_check(prefs.name,value);
+    }
+    lv_textarea_set_text(prefs.field,"");
+    lv_obj_delete_async(prefs.kb);
+    lv_obj_delete_async(prefs.field);
+    prefs.editing=0;
+    lv_obj_remove_flag(prefs.screen,LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(prefs.title,"WiFi");
+    settings_refresh(NULL);
+}
+static void pref_press(lv_event_t *e)
+{
+    bool second=lv_event_get_target(e)==prefs.toggle;
+    if(prefs.page==2) wake_action(second?2:wake_training?0:1);
+    else if(!second) net_check(NULL,NULL);
+    else {
+        prefs.editing=1;
+        lv_obj_add_flag(prefs.screen,LV_OBJ_FLAG_HIDDEN);
+        lv_obj_t *scr=lv_obj_get_parent(prefs.screen);
+        lv_label_set_text(prefs.title,"Имя сети WiFi");
+        prefs.field=lv_textarea_create(scr);
+        lv_textarea_set_one_line(prefs.field,true);
+        lv_textarea_set_max_length(prefs.field,32);
+        lv_obj_set_width(prefs.field,304);
+        lv_obj_set_style_text_font(prefs.field,LV_FONT_DEFAULT,0);
+        lv_obj_align(prefs.field,LV_ALIGN_TOP_MID,0,108);
+        prefs.kb=lv_keyboard_create(scr);
+        lv_obj_set_size(prefs.kb,366,184);
+        lv_obj_align(prefs.kb,LV_ALIGN_TOP_MID,0,169);
+        lv_obj_set_style_text_font(prefs.kb,LV_FONT_DEFAULT,LV_PART_ITEMS);
+        lv_keyboard_set_textarea(prefs.kb,prefs.field);
+        lv_obj_add_event_cb(prefs.kb,edit_done,LV_EVENT_READY,NULL);
+        lv_obj_add_event_cb(prefs.kb,edit_done,LV_EVENT_CANCEL,NULL);
+    }
+    settings_refresh(NULL);
+}
+static void prefs_open(lv_obj_t *scr,int page)
+{
+    prefs.page=page;
+    prefs.title=th_text_at(scr,th->body,th->text,page==1?"WiFi":"Голос",-1,54);
+    lv_obj_t *g=prefs.screen=lv_obj_create(scr);
+    lv_obj_remove_style_all(g);
+    lv_obj_set_size(g,466,466);
+    lv_obj_remove_flag(g,LV_OBJ_FLAG_SCROLLABLE);
+    prefs.summary=th_text_at(g,th->small,th->text,"",-1,119);
+    prefs.line=th_text_at(g,th->small,th->dim,"",-1,164);
+    lv_obj_set_width(prefs.summary,316);
+    lv_label_set_long_mode(prefs.summary,LV_LABEL_LONG_DOT);
+    lv_obj_set_width(prefs.line,352);
+    prefs.action=th_button_at(g,93,226,280,"",true,pref_press);
+    prefs.toggle=th_button_at(g,93,284,280,"",false,pref_press);
+    th_text_at(g,th->tiny,th->dim,page==2?"Только на зарядке":net_key?"Ключ ИИ сохранён":"Ключ ИИ через USB",-1,355);
+    prefs.timer=lv_timer_create(settings_refresh,350,NULL);
+    settings_refresh(NULL);
+}
+static void wifi_page(lv_obj_t *s){prefs_open(s,1);}
+static void wake_page(lv_obj_t *s){prefs_open(s,2);}
+static void settings_open(lv_obj_t *s)
+{
+    const char *ids[]={"wifi","bt","face","wake"};
+    const char *names[]={"WiFi","Bluetooth","Лицо","Голос"};
+    for(int i=0;i<4;i++){
+        lv_obj_t *b=th_button_at(s,103,103+62*i,260,names[i],false,games_pick);
+        lv_obj_remove_event_cb(b,games_pick);
+        lv_obj_add_event_cb(b,games_pick,LV_EVENT_CLICKED,(void *)ids[i]);
+    }
+}
+
 const app_t apps[] = {
     /* visible in the menu: the first app_count */
     {.id = "clock", .name = "Часы", .icon = ICON_CLOCK, .color = 0x0091FF, .open = clock_open, .close = clock_close},
     {.id = "care", .name = "Пип", .icon = ICON_PIP, .color = 0x00DAC3, .open = care_open, .close = care_close},
-    {.id = "ai", .name = "Пип AI", .icon = ICON_BELL, .color = 0xBF5AF2, .open = ai_open, .close = ai_close},
+    {.id = "settings", .name = "Настройки", .icon = ICON_THEME, .color = 0x86E8FF, .open = settings_open},
     {.id = "gift", .name = "Вместе", .icon = ICON_PIP, .color = 0xFF375F, .open = gift_open, .close = gift_close},
     {.id = "photos", .name = "Галерея", .icon = ICON_CAMERA, .color = 0x30D158, .open = photos_open, .close = photos_close, .awake = true},
     {.id = "games", .name = "Игры", .icon = ICON_GAME, .color = 0xDB34F2, .open = games_open},
@@ -2295,7 +2441,10 @@ const app_t apps[] = {
      .button = phone_music_button, .vertical = true},
     {.id = "camera", .name = "Камера", .icon = ICON_CAMERA, .color = 0x30D158, .open = phone_camera_open, .close = phone_camera_close,
      .button = phone_camera_button, .awake = true},
-    {.id = "bt", .name = "Bluetooth", .icon = ICON_BT, .color = 0x0A84FF, .open = phone_bt_open, .close = phone_bt_close},
+    {.id = "wifi", .name = "WiFi", .icon = ICON_REMOTE, .open = wifi_page, .close=settings_close, .awake=true, .group="settings"},
+    {.id = "bt", .name = "Bluetooth", .icon = ICON_BT, .color = 0x0A84FF, .open = phone_bt_open, .close = phone_bt_close, .group="settings"},
+    {.id = "face", .name = "Лицо", .icon = ICON_THEME, .color = 0x86E8FF, .open = face_select, .group="settings"},
+    {.id = "wake", .name = "Голос", .icon = ICON_NOISE, .open = wake_page, .close=settings_close, .awake=true, .group="settings"},
     /* the games, listed by "games" and not in the menu */
     {.id = "ball", .name = "Шарик", .icon = ICON_GAME, .color = 0xDB34F2, .open = game_open, .close = game_close, .imu = game_imu,
      .button = game_button, .group = "games"},
@@ -2322,6 +2471,6 @@ const app_t apps[] = {
 };
 
 const int app_total = sizeof apps / sizeof apps[0];
-const int app_count = app_total - 6 - 7; /* games and hidden apps are after the menu */
+const int app_count = app_total - 4 - 6 - 7; /* games and hidden apps are after the menu */
 
 void apps_init(void) { lv_timer_create(timer_watch, 250, NULL); }

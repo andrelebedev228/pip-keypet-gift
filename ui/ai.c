@@ -1,146 +1,143 @@
 #include "ai.h"
 #include "pip.h"
 #include "theme.h"
+#include "voice.h"
 #include <stdio.h>
 #include <string.h>
 
-#define SCR 466
-
-/* Four ready questions and one held-to-talk key. The answer is a short line and a mood on Pip's face; the host
-   owns the network, so this file is the same in the firmware, the simulator and the web build. */
+/* The conversation lives on the face. Only the UI task touches these widgets. */
+enum { IDLE, LISTEN, WAIT, TYPE, PAGE, READ };
 static struct {
-    bool open, busy;
-    lv_obj_t *out, *hint, *voice, *b[4];
+    lv_obj_t *out, *bar[7];
+    int state, mood, count;
+    uint32_t since, delay;
+    char text[1024], page[512];
+    size_t pos, used;
 } a;
 
-static const char *const PROMPTS[4] = {
-    "Поддержи меня. Мне немного грустно. Ответь коротко и тепло.",
-    "Предложи одну идею, куда сходить вдвоём сегодня вечером. Коротко.",
-    "Расскажи один интересный факт. Одна-две фразы.",
-    "Я скучаю. Скажи что-нибудь тёплое. Коротко.",
-};
-static const char *const LABELS[4] = {"Поддержи", "Идея", "Факт", "Скучаю"};
+bool ai_present(void) { return a.state != IDLE; }
+bool ai_listening(void) { return a.state == LISTEN; }
+bool ai_pending(void) { return a.state == LISTEN || a.state == WAIT; }
+int ai_expression(void) { return a.mood; }
 
-static void set_busy(bool busy)
+static void state(int mode, uint32_t delay)
 {
-    a.busy = busy;
-    for (int i = 0; i < 4; i++) {
-        if (!a.b[i]) continue;
-        if (busy) lv_obj_add_state(a.b[i], LV_STATE_DISABLED);
-        else lv_obj_remove_state(a.b[i], LV_STATE_DISABLED);
+    a.state=mode; a.since=lv_tick_get(); a.delay=delay;
+    lv_obj_set_flag(a.out,LV_OBJ_FLAG_HIDDEN,mode==IDLE);
+    for(int i=0;i<7;i++) lv_obj_set_flag(a.bar[i],LV_OBJ_FLAG_HIDDEN,mode!=LISTEN && mode!=WAIT);
+}
+
+static volatile unsigned level;
+void ai_meter(unsigned peak) { level=peak; }
+static void tick(lv_timer_t *timer)
+{
+    (void)timer;
+    if(!ai_present()) return;
+    uint32_t elapsed=lv_tick_elaps(a.since);
+    if(ai_pending()){
+        for(int i=0;i<7;i++){
+            int phase=(elapsed/70+2*i)%10;
+            int h=6+(phase<5?phase:10-phase)*(ai_listening()?6:2);
+            if (ai_listening()) {
+                unsigned v=level;
+                h=5+(h*(int)(v>3600?3600:v))/3600+phase;
+            }
+            lv_obj_set_height(a.bar[i],h);
+            lv_obj_align(a.bar[i],LV_ALIGN_TOP_MID,(i-3)*14,226-h/2);
+        }
+        if(a.state==LISTEN && elapsed>=8000) ai_voice_hold_end();
+        else if(a.state==WAIT && elapsed>=90000) ai_error("Сервер долго отвечает");
+        return;
     }
+    if(elapsed<a.delay) return;
+    if(a.state==READ){state(IDLE,0);return;}
+    if(a.state==PAGE){a.used=0;state(TYPE,0);}
+    const char *p=a.text+a.pos;
+    if(!*p){state(READ,7000);return;}
+    size_t n=1;
+    while((p[n]&0xc0)==0x80) n++;
+    if(a.used+n>=sizeof a.page){state(PAGE,2200);return;}
+    memcpy(a.page+a.used,p,n);
+    a.page[a.used+n]=0;
+    lv_point_t size;
+    lv_text_get_size(&size,a.page,th->body,0,4,326,LV_TEXT_FLAG_NONE);
+    if(size.y>134 && a.used){
+        a.page[a.used]=0;
+        /* Move the unfinished word to the next page. */
+        char *space=strrchr(a.page,' ');
+        if(space && space>a.page+30 && *p!=' '){
+            a.pos-=a.used-(space+1-a.page);
+            *space=0;
+            lv_label_set_text(a.out,a.page);
+        }
+        while(a.text[a.pos]==' ') a.pos++;
+        state(PAGE,2300);return;
+    }
+    a.used+=n; a.pos+=n;
+    lv_label_set_text(a.out,a.page);
+    if(*p!=' ' && (++a.count%3)==1 && pip_feature_on(PIP_F_VOICE) && !voice_busy()
+        && lv_obj_get_screen(a.out)==lv_screen_active()) voice_say(VOICE_TICK);
+    a.since=lv_tick_get();
+    a.delay=strchr(".?!,",*p)?170:36;
 }
 
-static void voice_enabled(bool on)
+void ai_attach(lv_obj_t *scr)
 {
-    if (!a.voice) return;
-    if (on) lv_obj_remove_state(a.voice, LV_STATE_DISABLED);
-    else lv_obj_add_state(a.voice, LV_STATE_DISABLED);
+    a.out=th_text(scr,th->body,0xe0fbff,"");
+    lv_obj_set_width(a.out,326);
+    lv_obj_set_style_text_letter_space(a.out,0,0);
+    lv_obj_set_style_text_line_space(a.out,4,0);
+    lv_obj_align(a.out,LV_ALIGN_TOP_MID,0,235);
+    for(int i=0;i<7;i++){
+        lv_obj_t *b=a.bar[i]=lv_obj_create(scr);
+        lv_obj_remove_style_all(b);
+        lv_obj_set_size(b,7,8);
+        lv_obj_set_style_radius(b,4,0);
+        lv_obj_set_style_bg_color(b,lv_color_hex(0x74e7f2),0);
+        lv_obj_set_style_bg_opa(b,LV_OPA_COVER,0);
+        lv_obj_remove_flag(b,LV_OBJ_FLAG_CLICKABLE);
+    }
+    state(IDLE,0);
+    lv_timer_create(tick,40,NULL);
 }
 
-static void voice_click(lv_event_t *e) { (void)e; } /* th_button wants a callback; the real work is PRESSED/RELEASED */
-
-static void ask_cb(lv_event_t *e)
+void ai_voice_hold_begin(void)
 {
-    if (a.busy) return;
-    const char *prompt = lv_event_get_user_data(e);
-    set_busy(true);
-    voice_enabled(false);
-    lv_label_set_text(a.out, "думаю...");
-    lv_label_set_text(a.hint, "");
-    ai_ask(prompt);
-}
-
-static void voice_down(lv_event_t *e)
-{
-    (void)e;
-    if (a.busy) return;
-    set_busy(true);
-    lv_label_set_text(a.out, "слушаю...");
-    lv_label_set_text(a.hint, "говори и отпусти");
+    if(ai_pending()) return;
+    pip_wake();
+    level=0;
+    a.mood=PIP_CURIOUS;
+    lv_obj_align(a.out,LV_ALIGN_TOP_MID,0,270);
+    lv_label_set_text(a.out,"Слушаю...");
+    state(LISTEN,0);
     ai_voice_begin();
 }
-
-static void voice_up(lv_event_t *e)
+void ai_voice_hold_end(void)
 {
-    (void)e;
-    if (!a.busy) return;
-    lv_label_set_text(a.out, "думаю..."); /* an error from the host (too short, no mic) overwrites this */
-    lv_label_set_text(a.hint, "");
+    if(!ai_listening()) return;
+    a.mood=PIP_PUZZLED;
+    lv_label_set_text(a.out,"Думаю...");
+    state(WAIT,0);
     ai_voice_end();
 }
-
-void ai_open(lv_obj_t *scr)
-{
-    bool busy = a.busy;
-    memset(&a, 0, sizeof a);
-    a.open = true;
-
-    if (TH_TERMINAL) th_header(scr, "пип-01 // ai", 38);
-    else {
-        lv_obj_t *t = th_text(scr, th->body, th->text, "Пип AI");
-        lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 40);
-    }
-
-    a.out = th_text(scr, th->body, th->text, busy ? "думаю..." : "Спроси меня");
-    lv_obj_set_width(a.out, 366);
-    lv_obj_set_height(a.out, 140);
-    lv_label_set_long_mode(a.out, LV_LABEL_LONG_DOT); /* a long answer ends with "...", never under the buttons */
-    lv_obj_set_style_text_align(a.out, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(a.out, LV_ALIGN_TOP_MID, 0, 104);
-
-    a.hint = th_text(scr, th->small, th->dim, busy ? "" : "или держи «говори» и говори");
-    lv_obj_align(a.hint, LV_ALIGN_TOP_MID, 0, 252);
-
-    for (int i = 0; i < 4; i++) {
-        a.b[i] = th_button(scr, LABELS[i], false, ask_cb);
-        lv_obj_set_style_min_height(a.b[i], 0, 0);
-        lv_obj_set_style_pad_ver(a.b[i], 6, 0);
-        lv_obj_set_size(a.b[i], 150, 42);
-        lv_obj_remove_event_cb(a.b[i], ask_cb);
-        lv_obj_add_event_cb(a.b[i], ask_cb, LV_EVENT_CLICKED, (void *)PROMPTS[i]);
-        lv_obj_align(a.b[i], LV_ALIGN_TOP_MID, i % 2 ? 82 : -82, 286 + (i / 2) * 56);
-    }
-
-    a.voice = th_button(scr, "Говори", true, voice_click);
-    lv_obj_set_style_min_height(a.voice, 0, 0);
-    lv_obj_set_style_pad_ver(a.voice, 8, 0);
-    lv_obj_set_size(a.voice, 214, 44);
-    lv_obj_align(a.voice, LV_ALIGN_TOP_MID, 0, 400);
-    lv_obj_add_event_cb(a.voice, voice_down, LV_EVENT_PRESSED, NULL);
-    lv_obj_add_event_cb(a.voice, voice_up, LV_EVENT_RELEASED, NULL);
-    lv_obj_add_event_cb(a.voice, voice_up, LV_EVENT_PRESS_LOST, NULL);
-
-    if (busy) set_busy(true), voice_enabled(false);
-}
-
-void ai_voice_hold_begin(void) { voice_down(NULL); }
-void ai_voice_hold_end(void) { voice_up(NULL); }
-
-void ai_close(void)
-{
-    if (a.busy) ai_voice_cancel();
-    a.open = false;
-    a.out = a.hint = a.voice = NULL;
-    memset(a.b, 0, sizeof a.b);
-}
-
 void ai_reply(const char *text, const char *mood)
 {
-    set_busy(false);
-    voice_enabled(true);
-    int m = mood && *mood ? pip_find_mood(mood) : -1;
-    if (m >= 0) pip_react(m, 6.0f, "ai");
-    if (!a.open) return;
-    lv_label_set_text(a.out, text && *text ? text : "...");
-    lv_label_set_text(a.hint, "держи «говори» и говори");
+    pip_wake();
+    int m=mood?pip_find_mood(mood):-1;
+    a.mood=m>=0?m:PIP_CONTENT;
+    snprintf(a.text,sizeof a.text,"%s",text && *text?text:"Я здесь!");
+    size_t len=strlen(a.text);
+    if(len==sizeof a.text-1){
+        while(len && (a.text[len-1]&0xc0)==0x80) len--;
+        if(len) a.text[len-1]=0;
+    }
+    lv_obj_set_style_text_font(a.out,th->body,0);
+    a.used=a.pos=a.count=0;
+    lv_obj_align(a.out,LV_ALIGN_TOP_MID,0,235);
+    lv_label_set_text(a.out,"");
+    state(TYPE,0);
 }
-
 void ai_error(const char *why)
 {
-    set_busy(false);
-    voice_enabled(true);
-    if (!a.open) return;
-    lv_label_set_text(a.out, why && *why ? why : "не получилось");
-    lv_label_set_text(a.hint, "настройки — в панели");
+    ai_reply(why && *why?why:"Не расслышал. Повтори?","puzzled");
 }

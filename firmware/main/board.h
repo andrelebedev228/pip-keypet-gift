@@ -46,3 +46,9 @@ void debug_line(char *line);              /* a command line from the BLE debug l
 bool ble_debug_on(void);
 void ble_debug_send(const char *s, int n); /* to the BLE debug page */
  /* the USB debug link: status out, commands in (tools/pipdebug.py) */
+
+void wake_init(void);
+void wake_power(bool usb);
+bool wake_wanted(void);
+void wake_feed(const int16_t *pcm);
+void wake_record(const int16_t *pcm,int n);

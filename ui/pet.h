@@ -13,7 +13,7 @@ typedef struct {
     float energy;     /* 1 rested .. 0 exhausted */
     float fun;        /* 1 entertained .. 0 bored */
     float love;       /* attention: 1 cuddled .. 0 lonely */
-    float walk;       /* 1 just walked .. 0 cooped up */
+    float walk;       /* reserved for compatibility */
     float day_mood;   /* -1..1, rolled every morning (day_base), wandering a little hour by hour */
     float annoy;      /* recent pokes, fades in a couple of minutes */
     int32_t day;      /* local day number day_mood belongs to */
@@ -81,9 +81,9 @@ int pet_settle(pet_t *p, int tz_min);
 /* A rare card now (mood < 0: one of the two at random), for the debug page. */
 void pet_rare_now(pet_t *p, int mood);
 
-/* The knobs: each urge is a need (0 food, 1 energy, 2 fun, 3 love, 4 walk) under a line giving a mood, and another
+/* The knobs: each urge is a need (0 food, 1 energy, 2 fun, 3 love) under a line giving a mood, and another
    mood it alternates with when it has held for `stale` minutes; the rest are named in pet_knobs[]. */
-#define PET_URGES 8
+#define PET_URGES 7
 typedef struct { int need; float line; int mood, alt; } pet_urge_t;
 typedef struct {
     pet_urge_t urges[PET_URGES];
@@ -94,7 +94,7 @@ typedef struct {
     float rare_chance, rare_min;        /* a rare card: the chance a day brings one, minutes it lasts */
     float sick_line;                    /* two needs under it at once: sick */
     float bat_low, bat_tired, bat_empty; /* %: nervous, tired, sick */
-    float waking_min, walk_now;         /* sleepy after waking up; steps lately that make a walk */
+    float waking_min;
     float away_h, sulk_love;            /* back after hours alone: sulks if love is under sulk_love, glad otherwise */
     float after_win, after_lose, after_record, after_fright, after_flood, after_sulk, after_missed, after_fed_up; /* s */
     float loud_db, loud_jump, shock_db; /* a bang: this loud, this much over the room; shocked over shock_db */

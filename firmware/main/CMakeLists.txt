@@ -1,5 +1,5 @@
 file(GLOB THEME_FONTS ${CMAKE_CURRENT_LIST_DIR}/../../ui/fonts/font_*_*.c)
-idf_component_register(SRCS main.c ble.c debug.c ai.c tg.c gift.c gallery.c audio_io.c ../../ui/face.c ../../ui/imu.c ../../ui/pip.c ../../ui/doodle.c ../../ui/pet.c ../../ui/shell.c ../../ui/apps.c ../../ui/voice.c ../../ui/profile.c
+idf_component_register(SRCS main.c wake.c ble.c debug.c ai.c tg.c gift.c gallery.c audio_io.c ../../ui/face.c ../../ui/imu.c ../../ui/pip.c ../../ui/doodle.c ../../ui/pet.c ../../ui/shell.c ../../ui/apps.c ../../ui/voice.c ../../ui/profile.c
                             ../../ui/theme.c ../../ui/phone.c ../../ui/mic.c ../../ui/maze.c ../../ui/ai.c ../../ui/gift.c ../../ui/photos.c ${THEME_FONTS}
                        INCLUDE_DIRS ../../ui)
 # The main component implicitly requires every component; asking for new ones by name would drop that. Link the AI

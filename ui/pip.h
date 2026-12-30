@@ -21,6 +21,8 @@ typedef struct {
     int hour;
 } pip_info_t;
 
+bool pip_cat(void);
+void pip_set_cat(bool on);
 void pip_create(lv_obj_t *parent);
 void pip_set_mood(int mood);                      /* pin a mood by hand (turns the automatic one off) */
 void pip_auto(bool on);                           /* mood follows the pet's needs and day */
@@ -40,7 +42,9 @@ void pip_dev_note(const char *line);      /* the host's line for the HUD: memory
 void pip_power(int seconds);             /* fall asleep (screen off, no drawing) after this long left alone; 0 = never */
 int pip_power_after(void);
 void pip_hold_awake(bool on);              /* an app that is there to be looked at keeps him awake */
-int pip_display_level(void);               /* the panel: 0 off, 25 dimmed (about to sleep), 100 */
+bool pip_dock_idle(void);
+void pip_dock(bool usb, int local_hour); /* -1 until synchronized */
+int pip_display_level(void);               /* the panel: 0 off, 20 dimmed (about to sleep), 100 */
 void pip_eco(bool on);                     /* energy saving: fewer frames, the eyes ignore the tilt, no listening for breath or bangs */
 bool pip_eco_on(void);
 bool pip_mic_wanted(void);                 /* Pip listens: the host may switch the microphone off when he does not */

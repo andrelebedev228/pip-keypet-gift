@@ -42,18 +42,18 @@ def check(name, cond, info):
 ok = True
 r = subprocess.run([os.path.join(os.path.dirname(sim), "face_test")], capture_output=True, text=True)
 ok &= check("renderer: no clipped or shaved eyes (face_test)", r.returncode == 0, r.stderr.strip())
-imgs = {n: run(e, name=n)[0] for n, e in [("left", "0:k5 0.1:d20,233"), ("right", "0:k5 0.1:d446,233"), ("up", "0:k5 0.1:d233,20")]}
+imgs = {n: run("0:c0 " + e, name=n)[0] for n, e in [("left", "0:k5 0.1:d20,233"), ("right", "0:k5 0.1:d446,233"), ("up", "0:k5 0.1:d233,20")]}
 left, right, up = (eyes(imgs[n]) for n in ("left", "right", "up"))
 pl, pr, pu = (pupils(imgs[n]) for n in ("left", "right", "up"))
 ok &= check("looks at the finger", pl[0] < 213 < 253 < pr[0] and pu[1] < 213, (pl, pr, pu))
 ok &= check("stays inside the screen", all(e[2] < 231 for e in (left, right, up)), (left, right, up))
 
 # tilt the right side down: accelerometer x goes negative, eyes slide right
-still, _ = run("0:a0,1,0", 1.5, "still")
-tilted, _ = run("0:a0,1,0 0.5:a-0.5,0.87,0", 1.5, "tilted")
+still, _ = run("0:c0 0:a0,1,0", 1.5, "still")
+tilted, _ = run("0:c0 0:a0,1,0 0.5:a-0.5,0.87,0", 1.5, "tilted")
 ok &= check("tilt moves the gaze downhill", pupils(tilted)[0] > pupils(still)[0] + 15, (pupils(still), pupils(tilted)))
-eco_still, _ = run("0:E1 0:a0,1,0", 1.5, "eco_still")
-eco_tilted, _ = run("0:E1 0:a0,1,0 0.5:a-0.5,0.87,0", 1.5, "eco_tilted")
+eco_still, _ = run("0:c0 0:E1 0:a0,1,0", 1.5, "eco_still")
+eco_tilted, _ = run("0:c0 0:E1 0:a0,1,0 0.5:a-0.5,0.87,0", 1.5, "eco_tilted")
 ok &= check("energy saving: the eyes ignore the tilt", abs(pupils(eco_tilted)[0] - pupils(eco_still)[0]) < 5, (pupils(eco_still), pupils(eco_tilted)))
 _, st = run("0:E1 0.1:V35 0.5:Q", 1.5)
 ok &= check("energy saving: no listening, blowing does nothing", st["reaction"] != "blown" and st["mic"] == "0" and st["eco"] == "1", st)
@@ -170,7 +170,7 @@ ok &= check("battery 3% -> sick", st["mood"] == "sick" and st["why"] == "2.0", s
 _, st = run("0.1:J50 0.4:J50+ 0.6:T0.05", 6.0)
 ok &= check("on the charger a while -> comfy", st["mood"] == "comfy" and st["why"] == "6.2", st)
 _, st = run("0.2:W", 20.0)
-ok &= check("out on a walk -> curious / amazed", st["mood"] in ("curious", "amazed") and st["why"] == "6.1", st)
+ok &= check("walking only counts steps now (no walk need or walk situation)", int(st["steps"]) > 20 and st["why"] != "6.1", st)
 _, st = run("0.3:F 0.6:F", 1.0)
 ok &= check("fed twice when full -> disgusted", st["reaction"] == "enough" and st["mood"] == "disgusted", st)
 _, st = run("0.2:T8 0.5:G", 1.0)
@@ -221,9 +221,9 @@ ok &= check("top button: Pip -> menu -> the app in the middle", st["screen"] == 
 _, st = run("0.2:oqr 0.6:B 1.2:B", 1.8)
 ok &= check("bottom button: app -> menu -> Pip", st["screen"] == "pip", st)
 _, st = run("0.3:B", 1.0)
-ok &= check("bottom button on Pip -> AI app", st["screen"] == "ai", st)
-_, st = run("0.2:B1.2", 2.0)
-ok &= check("hold bottom on Pip -> AI listens and sends", st["screen"] == "ai", st)
+ok &= check("short bottom tap on Pip stays on the face (the AI app is gone)", st["screen"] == "pip", st)
+_, st = run("0.2:B1.2", 3.0)
+ok &= check("hold bottom on Pip -> listens and the answer is typed on the face", st["screen"] == "pip" and st["mood"] == "puzzled", st)
 _, st = run("0.2:ostopwatch 0.5:P 1.0:P 1.4:B", 1.8)
 ok &= check("stopwatch keeps both buttons (start/lap, reset)", st["screen"] == "stopwatch", st)
 _, st = run("0.2:otimer 0.6:d179,325 0.65:u", 3.0)
@@ -246,7 +246,7 @@ _, st = run("0.1:H1 " + flick0 + " 1.2:d233,300 1.25:m233,260 1.3:m233,244 1.6:u
 ok &= check("list menu: drag up a row, hold, let go, tap the middle -> care", st["screen"] == "care", st)
 _, st = run("0.1:H3 0.2:P 0.5:d233,330 0.53:m233,280 0.56:m233,230 0.59:m233,180 0.6:u 2.2:P", 2.6)
 ok &= check("list menu: a flick coasts several rows and lands on one", st["screen"] not in ("menu", "clock", "care", "qr"), st)
-app_ids = ["bt", "clock", "care", "ai", "gift", "photos", "qr", "noise", "badge", "games", "xo", "eight", "coin", "dice", "maze", "timer", "stopwatch", "torch", "ball", "style", "notify", "music", "camera", "remote"]
+app_ids = ["settings", "wifi", "face", "wake", "bt", "clock", "care", "gift", "photos", "qr", "noise", "badge", "games", "xo", "eight", "coin", "dice", "maze", "timer", "stopwatch", "torch", "ball", "style", "notify", "music", "camera", "remote"]
 # the maze: the physics on its own (perfect mazes, a steered ball gets out, nothing shakes it through a wall), then the app
 r = subprocess.run([os.path.join(os.path.dirname(sim), "maze_test")], capture_output=True, text=True)
 ok &= check("maze: perfect mazes, a steered ball gets out, never through a wall (maze_test)", r.returncode == 0, r.stderr.strip())
@@ -282,7 +282,7 @@ for t in range(4):
     for a in app_ids:
         img, st = run(f"0.1:H{t} 0.3:o{a}", 0.9, "th")
         lit = sum(1 for y in range(0, 466, 6) for x in range(0, 466, 6) if abs(img.getpixel((x, y)) - img.getpixel((233, 8))) > 40)
-        want = "menu" if a == "games" and t in (1, 3) else a  # in the list menu, "games" turns the list into the games
+        want = "menu" if a in ("games", "settings") and t in (1, 3) else a  # in the list menu, groups turn the list into their rows
         if st["screen"] != want or lit < 20: bad.append((a, st["screen"], lit))
     ok &= check(f"theme {t}: all {len(app_ids)} apps open and draw something", not bad, bad)
 
@@ -290,9 +290,17 @@ for t in range(4):
 _, st = run("0.1:H1 0.3:ogift", 0.9)
 ok &= check("gift: opens with the dates", st["screen"] == "gift", st)
 
-# AI: a ready question is answered by the fake host, and the answer moves Pip's face
-_, st = run("0.1:H1 0.3:oai 0.6:d151,307 0.7:u", 1.5)
-ok &= check("ai: a ready question gets an answer and a mood", st["screen"] == "ai" and st["reaction"] == "ai" and st["mood"] == "love", st)
+# settings: one menu for WiFi, Bluetooth, face and the wake word
+_, st = run("0.01:H0 0.1:osettings", 0.8)
+ok &= check("settings: the single settings app opens", st["screen"] == "settings", st)
+_, st = run("0.01:H0 0.1:osettings 0.5:d233,125 0.55:u", 1.2)
+ok &= check("settings: the WiFi page opens", st["screen"] == "wifi", st)
+_, st = run("0.01:H3 0.2:osettings", 0.8)
+ok &= check("settings: in the list menu it opens the settings rows", st["screen"] == "menu", st)
+_, st = run("0.1:H3 0.2:owake", 0.9)
+ok &= check("settings: the voice (wake word) page opens", st["screen"] == "wake", st)
+_, st = run("0.1:H3 0.2:oface", 0.9)
+ok &= check("settings: the face page opens", st["screen"] == "face", st)
 
 # Диагностика: the terminal layouts drive the same apps through the buttons the hints promise
 _, st = run("0.1:H3 0.2:P 0.5:d233,300 0.55:m233,260 0.6:m233,244 0.9:u 1.5:P", 1.9)
@@ -319,6 +327,26 @@ _, st = run("0.1:H3 0.2:L2 0.4:C1", 0.8)
 ok &= check("phone: an incoming call takes the screen", st["screen"] == "call", st)
 _, st = run("0.1:H3 0.2:L2 0.4:C1 0.7:B", 1.0)
 ok &= check("phone: bottom button declines the call", st["phone"] == "call_decline" and st["screen"] == "pip", st)
+# the pill under Pip's face on the main screen: the playing track or an unread note, the face stays the same size
+def under(img):  # lit pixels in the arc under the face
+    return sum(1 for y in range(345, 410, 2) for x in range(120, 346, 2) if img.getpixel((x, y)) > 120)
+def face_px(img):  # lit pixels of the eyes area
+    return sum(1 for y in range(120, 300, 2) for x in range(120, 346, 2) if img.getpixel((x, y)) > 120)
+img0, _ = run("0.05:L2", 1.2, "gl0")
+imgm, _ = run("0.05:L2 0.2:M1", 1.2, "glm")
+imgn, _ = run("0.05:L2 0.3:N", 7.5, "gln")
+ok &= check("phone glance: music shows under the face, the face keeps its size", under(img0) == 0 and under(imgm) > 80 and abs(face_px(imgm) - face_px(img0)) <= 20,
+            (under(img0), under(imgm), face_px(img0), face_px(imgm)))
+ok &= check("phone glance: an unread note shows under the face without a box", under(imgn) > 150 and abs(face_px(imgn) - face_px(img0)) <= 20,
+            (under(imgn), face_px(imgn), face_px(img0)))
+_, st = run("0.05:L2 0.15:M1 0.8:d233,376 0.85:u", 1.3)
+ok &= check("phone glance: tap the track -> the music app", st["screen"] == "music", st)
+_, st = run("0.05:L2 0.3:N 7.1:d233,376 7.15:u", 7.6)
+ok &= check("phone glance: tap the note -> the notification itself opens", st["screen"] == "notify", st)
+_, st = run("0.4:d233,376 0.42:u", 0.8)
+ok &= check("phone glance: no phone -> the arc is just Pip (a tap is a poke)", st["screen"] == "pip" and st["reaction"] == "poke", st)
+_, st = run("0.05:L2 0.1:N 0.2:M1 12.5:d233,376 12.55:u", 12.9)
+ok &= check("phone glance: music and a note take turns on the pill", st["screen"] == "notify", st)
 _, st = run("0.1:H3 0.2:L2 0.3:M1 0.4:omusic 0.8:P", 1.1)
 ok &= check("phone: music, top button -> play_pause", st["phone"] == "play_pause" and st["screen"] == "music", st)
 _, st = run("0.1:H3 0.2:L2 0.3:M1 0.4:omusic 0.8:d330,240 0.83:m230,240 0.86:m120,240 0.9:u", 1.2)

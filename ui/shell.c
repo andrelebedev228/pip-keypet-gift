@@ -1,4 +1,9 @@
 #include "shell.h"
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#else
+#define EXT_RAM_BSS_ATTR
+#endif
 #include "ai.h"
 #include "doodle.h"
 #include "phone.h"
@@ -23,11 +28,11 @@
 
 static struct {
     lv_obj_t *pip_scr, *menu_scr, *app_scr, *name;
-    lv_obj_t *icons[24], *rows[24], *marker;
+    lv_obj_t *icons[32], *rows[32], *marker;
     lv_obj_t *bat, *bat_fill; /* the battery at the top of the menu */
     bool updating;            /* shell_updating(): the screen stays lit until the reset */
-    lv_obj_t *lens, *lens_rows[24], *lens_cursor, *chrome, *head, *scroll; /* the list's plate; the terminal's header and scroll cells */
-    th_cell_t scroll_cells[24];
+    lv_obj_t *lens, *lens_rows[32], *lens_cursor, *chrome, *head, *scroll; /* the list's plate; the terminal's header and scroll cells */
+    th_cell_t scroll_cells[32];
     int tick_row; /* tick_row: the wheel clicks each time a new row reaches the middle */
     lv_draw_buf_t *sprites[ICON_COUNT];
     int open;  /* app index, -1 = none */
@@ -35,7 +40,7 @@ static struct {
     /* carousel */
     float pos, drag_from, anim_from, anim_to;
     /* honeycomb */
-    float hx[24], hy[24], pan_x, pan_y, vx, vy, min_x, max_x, min_y, max_y;
+    float hx[32], hy[32], pan_x, pan_y, vx, vy, min_x, max_x, min_y, max_y;
     lv_timer_t *glide;
     uint32_t last_empty_tap;
     /* input */
@@ -284,10 +289,14 @@ static void shrink_weights(int n_out, float f, int n_in, int16_t idx[][3], uint8
     }
 }
 
+/* only touched while the menu rows are rebuilt: keep the scratch out of scarce internal RAM */
+static int16_t sh_xi[SHRINK_MAX][3], sh_yi[SHRINK_MAX][3] EXT_RAM_BSS_ATTR;
+static uint8_t sh_xw[SHRINK_MAX][3], sh_yw[SHRINK_MAX][3] EXT_RAM_BSS_ATTR;
+
 static void shrink(const uint8_t *src, int sstride, int w, int h, uint8_t *dst, int dstride, int mw, int mh, float f)
 {
-    static int16_t xi[SHRINK_MAX][3], yi[SHRINK_MAX][3];
-    static uint8_t xw[SHRINK_MAX][3], yw[SHRINK_MAX][3];
+    int16_t (*xi)[3] = sh_xi, (*yi)[3] = sh_yi;
+    uint8_t (*xw)[3] = sh_xw, (*yw)[3] = sh_yw;
     if (mw > SHRINK_MAX || mh > SHRINK_MAX) return;
     shrink_weights(mw, f, w, xi, xw);
     shrink_weights(mh, f, h, yi, yw);
@@ -309,7 +318,7 @@ static void shrink(const uint8_t *src, int sstride, int w, int h, uint8_t *dst, 
 #define ROW_PX_MIN 20
 #define ROW_PX_MAX 36
 #define ROW_SIZES (ROW_PX_MAX - ROW_PX_MIN + 1)
-static lv_draw_buf_t *row_mask[24][ROW_SIZES];
+static lv_draw_buf_t *row_mask[32][ROW_SIZES];
 
 static void rows_build(void)
 {
@@ -394,7 +403,7 @@ static void list_layout(void)
         lv_obj_align_to(sh.lens_cursor, sh.lens_rows[sh.lo + mid], LV_ALIGN_OUT_RIGHT_MID, 6, 0);
         for (int i = 0; i < sh.n; i++) th_cell_set(sh.scroll, &sh.scroll_cells[i], i == mid ? th->text : th->off);
         char t[48];
-        if (sh.group) lv_snprintf(t, sizeof t, "игры // %02d/%02d", mid + 1, sh.n);
+        if (sh.group) lv_snprintf(t, sizeof t, !strcmp(sh.group,"settings")?"настройки // %02d/%02d":"игры // %02d/%02d", mid + 1, sh.n);
         else lv_snprintf(t, sizeof t, "заряд %s // %02d/%02d", shell_battery_text(), mid + 1, sh.n);
         const char *u = th_label(t);
         if (strcmp(u, lv_label_get_text(sh.head))) lv_label_set_text(sh.head, u); /* also as the battery changes */
@@ -679,21 +688,21 @@ void shell_home(void)
     go(sh.pip_scr, LV_SCREEN_LOAD_ANIM_MOVE_BOTTOM, 250, app); /* an app screen is deleted after */
 }
 
-/* The bottom key on Pip's face: let go early -> the AI app; hold -> the app opens and the microphone records. */
+/* Hold BOOT for 300 ms to start a question. */
 static void hold_fire(lv_timer_t *t)
 {
     (void)t;
     sh.hold = NULL;
     if (!sh.holding) return;
     sh.hold_voice = true;
-    shell_open("ai");
     ai_voice_hold_begin();
 }
 
 static void hold_arm(void)
 {
+    if (ai_pending()) return;
     sh.holding = true, sh.hold_voice = false;
-    ai_voice_begin(); /* record from the first millisecond; a short tap cancels it below */
+
     if (sh.hold) lv_timer_delete(sh.hold);
     sh.hold = lv_timer_create(hold_fire, 300, NULL);
     lv_timer_set_repeat_count(sh.hold, 1);
@@ -704,12 +713,10 @@ static void hold_done(void)
     sh.holding = false;
     if (sh.hold) lv_timer_delete(sh.hold), sh.hold = NULL;
     if (sh.hold_voice) ai_voice_hold_end();
-    else ai_voice_cancel(), shell_open("ai");
+
 }
 
-/* Top (PWR): Pip -> menu -> the app in the middle; apps may use it. Bottom (BOOT): Pip -> AI (the gift shortcut),
-   back to Pip from the menu, back to the menu from an app unless the app uses it. Holding the bottom key opens AI
-   and records a voice message in the same gesture. */
+/* PWR opens the menu. Hold BOOT on the face for voice. */
 void shell_button(int id)
 {
     bool dark = !pip_display_on();
@@ -722,7 +729,7 @@ void shell_button(int id)
     lv_obj_t *now = lv_screen_active();
     if (now == sh.pip_scr) {
         if (id == PIP_BTN_PWR) show_menu(LV_SCREEN_LOAD_ANIM_FADE_IN);
-        else hold_arm(); /* short: AI app; held: a voice message */
+        else hold_arm(); /* hold to talk */
     } else if (now == sh.menu_scr) {
         if (id == PIP_BTN_PWR) open_app(sh.style == MENU_HONEYCOMB ? hex_focus() : sh.style == MENU_LIST ? sh.lo + list_middle() : car_middle());
         else if (sh.group) group_leave(); /* out of the games first */
@@ -760,8 +767,8 @@ void shell_gyro(float gx, float gy, float gz, float dt)
 void shell_imu(float ax, float ay, float az, float dt)
 {
     bool awake = sh.open >= 0 && apps[sh.open].awake;
-    pip_hold_awake(awake || sh.updating);
-    if (!pip_display_on() && lv_screen_active() != sh.pip_scr && !awake && !phone_where()) shell_home(); /* asleep: back to his face */
+    pip_hold_awake(awake || sh.updating || (ai_present() && lv_screen_active()==sh.pip_scr));
+    if ((!pip_display_on() || pip_dock_idle()) && lv_screen_active() != sh.pip_scr && !awake && !phone_where()) shell_home(); /* asleep: back to his face */
     pip_shake_ok(sh.open < 0 || !apps[sh.open].imu); /* shaking a die is not shaking him */
     pip_imu(ax, ay, az, dt);
     if (sh.open >= 0 && apps[sh.open].imu) apps[sh.open].imu(ax, ay, az, dt);

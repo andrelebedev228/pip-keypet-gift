@@ -115,6 +115,7 @@ void settings_save(void)
     nvs_set_i16(h, "power", (int16_t)pip_power_after());
     nvs_set_u8(h, "feat", feat);
     nvs_set_u8(h, "bright", (uint8_t)bright);
+    nvs_set_u8(h, "cat", pip_cat());
     nvs_set_u8(h, "eco", pip_eco_on());
     nvs_set_u8(h, "deep", (uint8_t)deep_after);
     nvs_set_i8(h, "privacy", (int8_t)phone_privacy());
@@ -141,6 +142,7 @@ static void settings_load(void)
         if (nvs_get_u8(h, "feat", &feat) == ESP_OK)
             for (int f = 0; f < PIP_F_COUNT && f < 8; f++) pip_feature(f, feat >> f & 1);
         if (nvs_get_u8(h, "bright", &b) == ESP_OK) bright = b < 10 ? 10 : b > 100 ? 100 : b;
+        if (nvs_get_u8(h, "cat", &b) == ESP_OK) pip_set_cat(b);
         if (nvs_get_u8(h, "eco", &eco) == ESP_OK) pip_eco(eco);
         if (nvs_get_u8(h, "deep", &deep) == ESP_OK) deep_after = deep;
         if (nvs_get_blob(h, "profile", &profile, &n) != ESP_OK || n != sizeof profile) n = 0; /* a size of its own: the defaults stay */
@@ -397,6 +399,7 @@ static void sensors_task(void *arg)
     bool imu = qmi_init(bsp_i2c_get_handle());
     bool power = pmu_init(bsp_i2c_get_handle());
     if (!power) ESP_LOGW(TAG, "AXP2101 not answering: no battery level, no PWR key");
+    int64_t last_usb = 0;
     int64_t last_bat = 0, last_batlog = esp_timer_get_time();
     int lit = 0, ticks = 0;
     bool ble_off = false, lit_held = true;
@@ -423,9 +426,9 @@ static void sensors_task(void *arg)
             real_time = true;
             size_t n;
             const pet_t *pet = pip_pet_state(&n);
-            if (pet->last < 1735689600) pip_pet_rebase(time(NULL)); /* he lived on a made-up clock: no jump in age */
+            if (pet->last < 1735689600) { pip_pet_rebase(time(NULL)); pet_save(); } /* he lived on a made-up clock: no jump in age */
         }
-        if (have_a) shell_imu(a[0], a[1], a[2], dt), shell_gyro(g[0], g[1], g[2], dt);
+        if (have_a) shell_imu(-a[0], -a[1], a[2], dt), shell_gyro(-g[0], -g[1], g[2], dt);
         if (mic_db() > mic_peak) mic_peak = mic_db();
         shell_time(pet_clock(), tz_min);
         if (now - last_save > SAVE_EVERY_S * 1000000LL) last_save = now, pet_save();
@@ -437,6 +440,18 @@ static void sensors_task(void *arg)
         if (!boot_prev && boot) shell_button_up(PIP_BTN_BOOT); /* let go: the remote scrolls while it is held */
         if (pwr) shell_button(PIP_BTN_PWR);
         if (power && now - last_bat > (panel_want ? 2000000 : 10000000)) last_bat = now, pmu_battery();
+        time_t utc = time(NULL);
+        int hour = utc > 1735689600 ? (int)((utc / 60 + tz_min) / 60 % 24) : -1;
+        if(power && now-last_usb>=100000){
+            last_usb=now;
+            int input=pmu_get(AXP_STATUS1);
+            bat.usb=input>=0 && (input&0x20);
+        }
+        wake_power(bat.usb);
+        pip_dock(bat.usb || bat.charging, hour);
+        static int saved_cat = -1;
+        if (saved_cat < 0) saved_cat=pip_cat();
+        if (saved_cat != pip_cat()) { settings_save(); saved_cat=pip_cat(); }
         theme_keep();
         pip_info_t in;
         pip_get_info(&in);
@@ -446,7 +461,7 @@ static void sensors_task(void *arg)
         boot_prev = boot;
         if (quiet != ble_off) ble_off = quiet, ble_quiet(quiet);
         bool lit_now = panel_want > 0;
-        if (lit_now) dark_since = now;
+        if (lit_now || bat.usb || bat.charging) dark_since = now;
         else if (!dark_since) dark_since = now;
         if (lit_held != lit_now) lit_held = lit_now, pm_lit(lit_held), ble_screen(lit_held);
         period = lit_now ? 20 : 100;
@@ -481,8 +496,8 @@ static void sensors_task(void *arg)
             refr_worst = face_worst = 0;
             if (mic_on()) ESP_LOGI(TAG, "mic: %.0f dB, loudest %.0f dB in 5 s%s", mic_db(), mic_peak, mic_blowing() ? ", blowing" : "");
             mic_peak = 0;
-            ESP_LOGI(TAG, "pet: %02d h food=%.2f energy=%.2f fun=%.2f love=%.2f walk=%.2f day=%+.2f %s", in.hour, in.food,
-                     in.energy, in.fun, in.love, in.walk, in.day_mood, in.asleep ? "asleep" : "awake");
+            ESP_LOGI(TAG, "pet: %02d h food=%.2f energy=%.2f fun=%.2f love=%.2f day=%+.2f %s", in.hour, in.food,
+                     in.energy, in.fun, in.love, in.day_mood, in.asleep ? "asleep" : "awake");
         }
     }
 }
@@ -513,7 +528,7 @@ static void mic_task(void *arg)
         }
         if (k % 25 == 0 && !rec) { /* twice a second: does anyone listen? (Pip's breath and bangs, the noise meter) */
             ui_lock();
-            bool want = pip_mic_wanted() || !strcmp(shell_where(), "noise");
+            bool want = wake_wanted() || pip_mic_wanted() || !strcmp(shell_where(), "noise");
             ui_unlock();
             if (want != open) {
                 if (want) open = esp_codec_dev_open(mic, &fs) == ESP_CODEC_DEV_OK, esp_codec_dev_set_in_gain(mic, MIC_GAIN_DB);
@@ -523,8 +538,8 @@ static void mic_task(void *arg)
         }
         if (!open) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
         if (esp_codec_dev_read(mic, buf, sizeof buf) == ESP_CODEC_DEV_OK) {
-            if (rec) ai_record_feed(buf, AUDIO_RATE / 50);
-            else mic_feed(buf, AUDIO_RATE / 50, AUDIO_RATE);
+            if (rec) wake_record(buf,AUDIO_RATE/50);
+            else {mic_feed(buf,AUDIO_RATE/50,AUDIO_RATE);wake_feed(buf);}
         } else vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
@@ -539,7 +554,7 @@ static void audio_task(void *arg)
     esp_codec_dev_sample_info_t fs = {.sample_rate = AUDIO_RATE, .channel = 1, .bits_per_sample = 16};
     esp_codec_dev_open(spk, &fs);
     esp_codec_dev_set_out_vol(spk, 70);
-    xTaskCreateWithCaps(mic_task, "mic", 3072, NULL, 4, NULL, MALLOC_CAP_SPIRAM); /* after the speaker: it set up the I2S both share */
+    xTaskCreateWithCaps(mic_task, "mic", 6144, NULL, 4, NULL, MALLOC_CAP_SPIRAM); /* after the speaker: it set up the I2S both share */
     static int16_t buf[256];
     bool open = true;
     for (;;) {
@@ -622,6 +637,10 @@ static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
    driver's own bounce buffers came from the little internal RAM left with BLE on and slowed the stream. */
 static void rows_out(int y1, int y2, const uint16_t *src)
 {
+    /* Keep the native CO5300 window and rotate each dirty strip in transit. */
+    int native_start = LCD_H - 1 - y2;
+    y2 = LCD_H - 1 - y1;
+    y1 = native_start;
     const int x1 = 6, x2 = LCD_W - 1 + 6; /* the panel's column offset, as the BSP sets it */
     uint8_t ca[4] = {x1 >> 8, x1 & 0xFF, x2 >> 8, x2 & 0xFF}, ra[4] = {y1 >> 8, y1 & 0xFF, y2 >> 8, y2 & 0xFF};
     esp_lcd_panel_io_tx_param(lcd_io, 0x02 << 24 | 0x2A << 8, ca, 4);
@@ -630,7 +649,9 @@ static void rows_out(int y1, int y2, const uint16_t *src)
     for (int n = 0; off < total; n ^= 1) {
         size_t len = total - off < LCD_CHUNK ? total - off : LCD_CHUNK;
         if (xSemaphoreTake(chunk_free, pdMS_TO_TICKS(100)) != pdTRUE) break; /* a lost frame beats a frozen screen */
-        memcpy(chunk_buf[n], (const uint8_t *)src + off, len);
+        uint16_t *dst = (uint16_t *)chunk_buf[n];
+        const uint16_t *end = src + (total - off) / 2;
+        for (size_t i = 0; i < len / 2; ++i) dst[i] = *--end;
         esp_lcd_panel_io_tx_color(lcd_io, 0x32 << 24 | (off ? 0x3C : 0x2C) << 8, chunk_buf[n], len);
         off += len;
     }
@@ -652,9 +673,9 @@ static void panel_task(void *arg)
             if (!panel_lit) brightness(0), esp_lcd_panel_disp_on_off(lcd_panel, false);
             else {
                 if (!was) esp_lcd_panel_disp_on_off(lcd_panel, true);
-                brightness(bright * panel_lit / 100);
+                brightness(panel_lit == 1 ? 1 : bright * panel_lit / 100);
             }
-            ESP_LOGI(TAG, "screen %s", !panel_lit ? "off" : panel_lit < 100 ? "dimmed" : "on");
+            ESP_LOGI(TAG, "screen %s", !panel_lit ? "off" : panel_lit == 1 ? "sleep 1%" : panel_lit < 100 ? "dimmed" : "on");
         }
         if (!req) continue;
         int64_t t0 = esp_timer_get_time();
@@ -768,7 +789,7 @@ static lv_display_t *display_start(void)
     lv_display_set_flush_cb(disp, flush_cb);
     lv_display_set_flush_wait_cb(disp, flush_wait);
 
-    bsp_display_cfg_t tcfg = {.touch_flags = {.swap_xy = 0, .mirror_x = 1, .mirror_y = 1}};
+    bsp_display_cfg_t tcfg = {.touch_flags = {.swap_xy = 0, .mirror_x = 0, .mirror_y = 0}};
     ESP_ERROR_CHECK(bsp_touch_new(&tcfg, &lcd_touch));
     lv_indev_t *indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
@@ -880,6 +901,7 @@ void app_main(void)
     theme_load(); /* before the UI is built in it */
     privacy_load();
     settings_load();
+    wake_init();
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_REFR_START, NULL);
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_REFR_READY, NULL);
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_RENDER_START, NULL);

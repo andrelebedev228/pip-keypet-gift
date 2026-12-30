@@ -32,6 +32,8 @@ typedef struct {
     float blush;                 /* pink cheeks under the eyes, 0..1 */
     uint16_t blush_color, vein_color, water_color;
     uint8_t swapped;             /* buf holds byte-swapped RGB565 (the panel's order); colours above stay plain */
+    uint8_t cat, cat_mood, talking, listening;
+    float cat_time, cat_open[2];
     face_rect_t drawn[4];        /* render state: boxes painted last frame (eyes, cheeks) */
 } face_t;
 

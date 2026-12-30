@@ -923,21 +923,60 @@ static void bt_query(phone_bt_t *s)
     ble_store_util_count(BLE_STORE_OBJ_TYPE_OUR_SEC, &s->bonds);
 }
 
+/* LVGL runs on a PSRAM stack. Bond and NVS writes belong to the
+   internal-stack NimBLE host, after termination callbacks have run. */
+static struct ble_npl_callout forget_job;
+static volatile bool forgetting;
+static int forget_tries;
+static void forget_run(struct ble_npl_event *ev)
+{
+    (void)ev;
+    if (!forget_tries) {
+        ble_gap_adv_stop();
+        ble_npl_callout_stop(&claim);
+        ble_npl_callout_stop(&again);
+        const uint16_t cs[]={b.conn,host_conn,dbg_conn,pending,pending2};
+        for(unsigned i=0;i<sizeof cs/sizeof cs[0];i++)
+            if(cs[i]!=BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(cs[i], BLE_ERR_REM_USER_CONN_TERM);
+    }
+    bool connected=false;
+    const uint16_t active[]={b.conn,host_conn,dbg_conn,pending,pending2};
+    for(unsigned i=0;i<sizeof active/sizeof active[0];i++){
+        struct ble_gap_conn_desc desc;
+        if(active[i]!=BLE_HS_CONN_HANDLE_NONE && !ble_gap_conn_find(active[i],&desc)) connected=true;
+    }
+    if (connected) {
+        if(++forget_tries<60) {
+            ble_npl_callout_reset(&forget_job,ble_npl_time_ms_to_ticks32(100));
+            return;
+        }
+        ESP_LOGW(TAG,"Bond removal cancelled: link still active");
+    } else if (!ble_store_clear()) {
+        hosts_n=phones_n=0;
+        nvs_handle_t h;
+        if(nvs_open("keypet",NVS_READWRITE,&h)==ESP_OK) {
+            nvs_erase_key(h,"hosts");
+            nvs_erase_key(h,"phones");
+            nvs_commit(h);
+            nvs_close(h);
+        }
+        ESP_LOGI(TAG,"Bluetooth bonds cleared");
+    } else ESP_LOGE(TAG,"Bond removal failed");
+    forgetting=false;
+    advertise();
+}
+
 static void bt_act(int what)
 {
     if (what == BT_RECONNECT_PHONE) { /* drop the phone's link: iOS comes straight back and everything is looked up anew */
         if (b.connected) ble_gap_terminate(b.conn, BLE_ERR_REM_USER_CONN_TERM);
         return;
     }
-    /* forget everyone: every link down, every bond, and who was a phone or a computer */
-    const uint16_t cs[] = {b.conn, host_conn, dbg_conn, pending, pending2};
-    for (unsigned i = 0; i < sizeof cs / sizeof cs[0]; i++)
-        if (cs[i] != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(cs[i], BLE_ERR_REM_USER_CONN_TERM);
-    ble_store_clear();
-    hosts_n = phones_n = 0;
-    nvs_handle_t h;
-    if (nvs_open("keypet", NVS_READWRITE, &h) == ESP_OK) nvs_erase_key(h, "hosts"), nvs_erase_key(h, "phones"), nvs_commit(h), nvs_close(h);
-    ESP_LOGI(TAG, "forgot every bonded device");
+    if(what==BT_FORGET_ALL && !forgetting) {
+        forgetting=true;
+        forget_tries=0;
+        if(ble_npl_callout_reset(&forget_job,ble_npl_time_ms_to_ticks32(10))) forgetting=false;
+    }
 }
 
 static bool up, quiet; /* the host started; asleep in energy saving: off the air */
@@ -962,7 +1001,7 @@ void ble_quiet(bool q)
 
 static void advertise(void)
 {
-    if (quiet) return; /* a link that just went down would call us back on air */
+    if (quiet || forgetting) return; /* a link that just went down would call us back on air */
     static const uint8_t adv[] = {2, 0x01, 0x06,          /* flags: general discoverable, LE only */
                                   3, 0x03, 0x12, 0x18,    /* services: HID */
                                   3, 0x19, 0xC1, 0x03,    /* appearance: keyboard */
@@ -1027,6 +1066,7 @@ void ble_start(void)
     esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT); /* BLE only: give the classic-BT ROM area back to the heap */
     if (nimble_port_init() != ESP_OK) { ESP_LOGE(TAG, "NimBLE did not start"); return; }
     ble_npl_callout_init(&again, nimble_port_get_dflt_eventq(), look_again, NULL);
+    ble_npl_callout_init(&forget_job,nimble_port_get_dflt_eventq(),forget_run,NULL);
     ble_npl_callout_init(&claim, nimble_port_get_dflt_eventq(), claim_phone, NULL);
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.store_status_cb = ble_store_util_status_rr;

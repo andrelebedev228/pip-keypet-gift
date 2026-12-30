@@ -71,13 +71,18 @@ int main(void)
     for (int i = 0; i < 3; i++) pet_event(&p, PET_FEED);
     for (int i = 0; i < 40; i++) pet_event(&p, PET_STROKE);
     for (int i = 0; i < 3; i++) pet_event(&p, PET_PLAY);
-    for (int i = 0; i < 3000; i++) pet_event(&p, PET_STEP);
-    CHECK(p.food > 0.9f && p.love > 0.9f && p.fun > 0.9f && p.walk > 0.9f, "needs refilled");
+
+    CHECK(p.food > 0.9f && p.love > 0.9f && p.fun > 0.9f, "needs refilled");
     CHECK(pet_event(&p, PET_FEED) == PIP_NAUSEOUS, "overfed");
     CHECK(pet_event(&p, PET_FEED) == PIP_DISGUSTED, "overfed twice in a row -> disgusted");
-    p.energy = 0.9f; /* a nap: tired would speak over the walk */
-    CHECK(pet_mood(&p, 0) == PIP_AMAZED || pet_mood(&p, 0) == PIP_CURIOUS, "just walked 3000 steps -> out on a walk");
-    CHECK(why_kind(&p) == PET_WHY_SITU, "the walk is a situation");
+    pet_t still = fresh(), moving = still;
+    still.walk = 0;
+    for (int i = 0; i < 3000; i++) pet_event(&moving, PET_STEP);
+    CHECK(moving.steps_today == 3000 && moving.fun == still.fun, "pedometer only");
+    CHECK(pet_mood(&moving,0)==pet_mood(&still,0) && pet_valence(&still)==pet_valence(&moving), "no walk need");
+    pet_update(&still, still.last+86400, 0);
+    pet_update(&moving, moving.last+86400, 0);
+    CHECK(still.day_mood==moving.day_mood, "steps do not affect tomorrow");
 
     /* play: too tired to, or can't wait to */
     pet_t q = fresh();

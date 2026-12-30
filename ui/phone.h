@@ -46,6 +46,7 @@ bool phone_music_button(int id);
 void phone_camera_open(lv_obj_t *scr);
 void phone_camera_close(void);
 bool phone_camera_button(int id);
+void phone_glance_attach(lv_obj_t *scr); /* the pill under Pip's face: the playing track or an unread note */
 
 /* ---------- a computer: Pip as a slide clicker and a pointer ----------
    The firmware is a BLE mouse to it (a second HID service; no keyboard, or an iPhone would hide its own): next slide =

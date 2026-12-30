@@ -17,6 +17,8 @@
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_partition.h"
+#include "esp_system.h"
+#include "nvs.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -34,6 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/time.h>
 
 #define HIST_N (24 * 60)
 typedef struct { int32_t t; uint8_t mood, need[5], why; int8_t day, v; uint8_t asleep, tag[2]; } hist_t; /* 16 bytes */
@@ -271,8 +274,8 @@ static void command(char *line)
     else if (!strcmp(c, "auto")) pip_auto(true), demo_s = 0;
     else if (!strcmp(c, "react") && n > 1) pip_react((int)a1, n > 2 ? a2 : 3, pip_mood_name((int)a1));
     else if (!strcmp(c, "need") && n > 2) {
-        float *v[5] = {&p->food, &p->energy, &p->fun, &p->love, &p->walk};
-        if (a1 >= 0 && a1 < 5) *v[(int)a1] = clamp01(a2);
+        float *v[4] = {&p->food, &p->energy, &p->fun, &p->love};
+        if (a1 >= 0 && a1 < 4) *v[(int)a1] = clamp01(a2);
     } else if (!strcmp(c, "day") && n > 1) p->day_mood = a1 < -1 ? -1 : a1 > 1 ? 1 : a1;
     else if (!strcmp(c, "annoy") && n > 1) p->annoy = a1 < 0 ? 0 : a1;
     else if (!strcmp(c, "urge") && n > 2 && a1 >= 0 && a1 < PET_URGES) pet_tune.urges[(int)a1].line = a2 < 0.01f ? 0.01f : a2;
@@ -322,7 +325,34 @@ static void debug_task(void *arg)
         uint8_t buf[64];
         int r = usb_serial_jtag_read_bytes(buf, sizeof buf, pdMS_TO_TICKS(50));
         for (int i = 0; i < r; i++) {
-            if (buf[i] == '\n') line[len] = 0, command(line), len = 0;
+            if (buf[i] == '\n') {
+                line[len] = 0;
+                if (!strcmp(line, "usb-reset-pet-and-history")) {
+                    /* Only a local cable can request this. Keep all other NVS keys and storage. */
+                    ui_lock();
+                    nvs_handle_t nh;
+                    esp_err_t err=nvs_open("keypet",NVS_READWRITE,&nh);
+                    if (err==ESP_OK) {
+                        err=nvs_erase_key(nh,"pet");
+                        if (err==ESP_ERR_NVS_NOT_FOUND) err=ESP_OK;
+                        if (err==ESP_OK) err=nvs_commit(nh);
+                        nvs_close(nh);
+                    }
+                    if (err==ESP_OK && ring) err=esp_partition_erase_range(ring,0,RING_SECTORS*4096);
+                    if (err==ESP_OK && ring) esp_restart();
+                    ui_unlock();
+                    printf("Pet reset failed\n");
+                } else if (!strncmp(line, "usbclock ", 9)) {
+                    /* Bootstrap a missing clock over the physical port only. */
+                    char *end;
+                    long long epoch = strtoll(line + 9, &end, 10);
+                    if (!*end && epoch > 1735689600 && epoch < 4102444800LL && time(NULL) <= 1735689600) {
+                        struct timeval tv = {.tv_sec = epoch};
+                        settimeofday(&tv, NULL);
+                    }
+                } else command(line);
+                len = 0;
+            }
             else if (len < (int)sizeof line - 1) line[len++] = (char)buf[i];
         }
         char bl[320];
@@ -337,4 +367,4 @@ static void debug_task(void *arg)
     }
 }
 
-void debug_start(void) { xTaskCreate(debug_task, "debug", 4096, NULL, 3, NULL); } /* NVS/history flash: internal stack */
+void debug_start(void) { xTaskCreate(debug_task, "debug", 8192, NULL, 3, NULL); } /* NVS/history flash: internal stack */

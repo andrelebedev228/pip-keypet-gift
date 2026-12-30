@@ -56,7 +56,8 @@ static void clock_ensure(void);
 static void cfg_str(nvs_handle_t h, const char *key, char *dst, size_t n)
 {
     size_t len = n;
-    if (nvs_get_str(h, key, dst, &len) != ESP_OK) dst[0] = 0;
+    if (nvs_get_str(h, key, NULL, &len) == ESP_OK && len > 1 && len <= n)
+        nvs_get_str(h, key, dst, &len);
 }
 
 static void cfg_load(ai_cfg_t *c)
@@ -74,6 +75,7 @@ static void cfg_load(ai_cfg_t *c)
     cfg_str(h, "ai_model", c->model, sizeof c->model);
     cfg_str(h, "ai_name", c->name, sizeof c->name);
     cfg_str(h, "ai_facts", c->facts, sizeof c->facts);
+    if (strncmp(c->url,"https://api.groq.com/",strlen("https://api.groq.com/"))) c->stt[0]=0;
     cfg_str(h, "ai_stt", c->stt, sizeof c->stt);
     nvs_close(h);
 }
@@ -114,18 +116,22 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 
 static bool wifi_boot(char *err, size_t errn)
 {
+    static bool stack_up;
     if (wifi_ready) return true;
-    esp_err_t e = esp_netif_init();
-    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
-        snprintf(err, errn, "сеть не поднялась");
-        return false;
+    if (!stack_up) {
+        esp_err_t e = esp_netif_init();
+        if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
+            snprintf(err, errn, "сеть не поднялась");
+            return false;
+        }
+        e = esp_event_loop_create_default();
+        if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
+            snprintf(err, errn, "события сети");
+            return false;
+        }
+        esp_netif_create_default_wifi_sta();
+        stack_up = true; /* once: a failed init below must not add a second default netif */
     }
-    e = esp_event_loop_create_default();
-    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
-        snprintf(err, errn, "события сети");
-        return false;
-    }
-    esp_netif_create_default_wifi_sta();
     wifi_init_config_t ic = WIFI_INIT_CONFIG_DEFAULT();
     if (esp_wifi_init(&ic) != ESP_OK) {
         snprintf(err, errn, "WiFi не запустился");
@@ -133,8 +139,8 @@ static bool wifi_boot(char *err, size_t errn)
     }
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL);
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL);
-    esp_wifi_set_mode(WIFI_MODE_STA);
     esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    esp_wifi_set_mode(WIFI_MODE_STA);
     esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
     wifi_ready = true;
     return true;
@@ -145,15 +151,20 @@ static bool wifi_on(const ai_cfg_t *c, char *err, size_t errn)
 {
     if (!wifi_boot(err, errn)) return false;
     wifi_config_t wc = {0};
-    strncpy((char *)wc.sta.ssid, c->ssid, sizeof wc.sta.ssid - 1);
+    memcpy(wc.sta.ssid,c->ssid,strnlen(c->ssid,sizeof wc.sta.ssid));
     strncpy((char *)wc.sta.password, c->pass, sizeof wc.sta.password - 1);
     wc.sta.threshold.authmode = c->pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
-    esp_wifi_set_config(WIFI_IF_STA, &wc);
+    if (esp_wifi_set_config(WIFI_IF_STA, &wc)!=ESP_OK) {
+        snprintf(err,errn,"Ошибка параметров WiFi");
+        return false;
+    }
     wifi_result = 0;
     xSemaphoreTake(wifi_sem, 0);
-    esp_wifi_start();
-    esp_wifi_disconnect(); /* a link left over from a previous request */
-    esp_wifi_connect();
+    if(esp_wifi_start()!=ESP_OK || esp_wifi_connect()!=ESP_OK){
+        snprintf(err,errn,"Не запустился WiFi");
+        esp_wifi_stop();
+        return false;
+    }
     if (xSemaphoreTake(wifi_sem, pdMS_TO_TICKS(15000)) != pdTRUE || wifi_result != 1) {
         snprintf(err, errn, "нет сети «%s»", c->ssid);
         esp_wifi_stop();
@@ -185,7 +196,7 @@ bool ai_net_on(char *err, size_t errn)
     ai_cfg_t c;
     cfg_load(&c);
     if (!c.ssid[0]) {
-        snprintf(err, errn, "нет WiFi в настройках");
+        snprintf(err, errn, "Настрой WiFi в панели Пипа");
         return false;
     }
     net_active = true;
@@ -277,8 +288,11 @@ static bool parse_reply(const char *body, char **text, char *mood, size_t mood_n
     return *text != NULL;
 }
 
+static bool http_write_all(esp_http_client_handle_t h, const void *data, int n);
+
 static bool ai_http(const ai_cfg_t *c, const char *prompt, char **text, char *mood, size_t mood_n, char *err, size_t errn)
 {
+    if (strncmp(c->url,"https://",8)) { snprintf(err,errn,"Нужен HTTPS адрес ИИ"); return false; }
     char sys[1100];
     snprintf(sys, sizeof sys,
              "Ты — Пип, маленький тёплый питомец в круглом брелоке. Твоя хозяйка — %s. "
@@ -332,8 +346,8 @@ static bool ai_http(const ai_cfg_t *c, const char *prompt, char **text, char *mo
     int blen = (int)strlen(body);
     bool opened = esp_http_client_open(h, blen) == ESP_OK;
     if (opened) {
-        esp_http_client_write(h, body, blen);
-        esp_http_client_fetch_headers(h);
+        opened = http_write_all(h, body, blen);
+        if (opened) esp_http_client_fetch_headers(h);
     }
     free(body);
     if (!opened) {
@@ -478,7 +492,7 @@ static void reply_and_log(char *text, const char *mood, const char *err)
     if (text) ai_reply(text, mood);
     else ai_error(err);
     ui_unlock();
-    ESP_LOGI(TAG, "%s: %s", text ? "reply" : "error", text ? text : err);
+    ESP_LOGI(TAG, "AI request %s", text ? "complete" : "failed");
     free(text);
 }
 
@@ -486,8 +500,8 @@ static void process_text(const ai_cfg_t *c, const char *prompt)
 {
     char err[96] = "не получилось", mood[24] = "";
     char *text = NULL;
-    if (!c->ssid[0]) snprintf(err, sizeof err, "нет WiFi в настройках");
-    else if (!c->key[0]) snprintf(err, sizeof err, "нет ключа API");
+    if (!c->ssid[0]) snprintf(err, sizeof err, "Настрой WiFi в панели Пипа");
+    else if (!c->key[0]) snprintf(err, sizeof err, "Добавь ключ API в панели Пипа");
     else if (ai_net_on(err, sizeof err)) {
         clock_ensure();
         bool ok = ai_http(c, prompt, &text, mood, sizeof mood, err, sizeof err);
@@ -504,13 +518,14 @@ static void process_voice(const ai_cfg_t *c)
     int n = rec_len;
     rec_len = 0;
     if (n < 16000 / 4) snprintf(err, sizeof err, "слишком коротко");
-    else if (!c->ssid[0]) snprintf(err, sizeof err, "нет WiFi в настройках");
-    else if (!c->key[0]) snprintf(err, sizeof err, "нет ключа API");
+    else if (!c->ssid[0]) snprintf(err, sizeof err, "Настрой WiFi в панели Пипа");
+    else if (!c->key[0]) snprintf(err, sizeof err, "Добавь ключ API в панели Пипа");
+    else if (strncmp(c->stt,"https://",8)) snprintf(err,sizeof err,"Нужен HTTPS адрес распознавания");
     else if (ai_net_on(err, sizeof err)) {
         clock_ensure();
         char *heard = NULL;
         if (ai_stt(c, rec_buf, n, &heard, err, sizeof err)) {
-            ESP_LOGI(TAG, "heard: %s", heard);
+
             if (!ai_http(c, heard, &text, mood, sizeof mood, err, sizeof err)) text = NULL;
             free(heard);
         }
@@ -519,11 +534,74 @@ static void process_voice(const ai_cfg_t *c)
     reply_and_log(text, mood, err);
 }
 
+char net_name[33],net_note[100]="По запросу";
+bool net_busy,net_key;
+static char proposed_name[33],proposed_pass[65];
+static bool pending_net;
+void net_check(const char *name,const char *pass)
+{
+    if(net_busy)return;
+    snprintf(proposed_name,sizeof proposed_name,"%s",name?name:"");
+    snprintf(proposed_pass,sizeof proposed_pass,"%s",pass?pass:"");
+    strcpy(net_note,"Подключаюсь...");
+    net_busy=pending_net=true;
+}
+
+static void test_network(void)
+{
+    ai_cfg_t cfg;
+    cfg_load(&cfg);
+    char err[100]="Нет сохранённой сети";
+    bool change=proposed_name[0];
+    if(change){
+        strcpy(cfg.ssid,proposed_name);
+        strcpy(cfg.pass,proposed_pass);
+        memset(proposed_pass,0,sizeof proposed_pass);
+    }
+    ai_net_lock();
+    net_active=true;
+    bool ok=cfg.ssid[0] && wifi_on(&cfg,err,sizeof err);
+    if(ok){
+        wifi_off();
+        if(change){
+            nvs_handle_t h;
+            ok=nvs_open("keypet",NVS_READWRITE,&h)==ESP_OK;
+            if(ok){
+                ok=nvs_set_str(h,"ai_ssid",cfg.ssid)==ESP_OK &&
+                    nvs_set_str(h,"ai_pass",cfg.pass)==ESP_OK && nvs_commit(h)==ESP_OK;
+                nvs_close(h);
+            }
+            if(!ok) strcpy(err,"Ошибка сохранения");
+        }
+    }
+    net_active=false;
+    ai_net_unlock();
+    ui_lock();
+    if(ok || !change) strcpy(net_name,cfg.ssid);
+    net_key=cfg.key[0]!=0;
+    snprintf(net_note,sizeof net_note,"%s",ok?"Сеть доступна":err);
+    net_busy=false;
+    ui_unlock();
+    printf("NET_CHECK %s\n",ok?"IP_OK":"FAILED");
+}
 static void ai_task(void *arg)
 {
     (void)arg;
     char prompt[AI_PROMPT];
+    {
+        ai_cfg_t cfg;
+        cfg_load(&cfg);
+        ui_lock();
+        strcpy(net_name,cfg.ssid);
+        net_key=!!cfg.key[0];
+        ui_unlock();
+    }
     for (;;) {
+        ui_lock();
+        bool check=pending_net;
+        pending_net=false;
+        ui_unlock();
+        if(check){test_network();continue;}
         if (xQueueReceive(jobs, prompt, pdMS_TO_TICKS(50)) == pdTRUE) {
             ai_cfg_t c;
             cfg_load(&c);
@@ -559,7 +637,7 @@ void ai_start(void)
         ESP_LOGE(TAG, "no memory for the AI queue");
         return;
     }
-    xTaskCreate(ai_task, "ai", 6144, NULL, 3, NULL); /* NVS/flash from an internal stack */
+    xTaskCreate(ai_task, "ai", 9216, NULL, 3, NULL); /* NVS/flash from an internal stack */
 }
 
 void ai_ask(const char *prompt)
@@ -586,6 +664,12 @@ bool ai_recording(void) { return recording; }
 void ai_record_feed(const int16_t *s, int n)
 {
     if (!recording) return;
+    unsigned peak=0;
+    for(int i=0;i<n;i++){
+        unsigned amp=abs((int)s[i]);
+        if(amp>peak) peak=amp;
+    }
+    ai_meter(peak);
     int have = rec_len, room = AI_REC_SECONDS * 16000 - have;
     if (n > room) n = room;
     if (n > 0) memcpy(rec_buf + have, s, (size_t)n * sizeof *s), rec_len = have + n;
@@ -599,6 +683,7 @@ void ai_record_poll(void)
 
 void ai_voice_begin(void)
 {
+    if (!rec_sem || !jobs) { ai_error("Нет памяти для записи"); return; }
     if (recording) return;
     if (!rec_buf) rec_buf = heap_caps_malloc(AI_REC_SECONDS * 16000 * sizeof(int16_t), MALLOC_CAP_SPIRAM);
     if (!rec_buf) {
@@ -640,6 +725,33 @@ void ai_command(int n, char **arg)
         return;
     }
     const char *sub = arg[1];
+    if (!strcmp(sub,"network")) {ui_lock();net_check(NULL,NULL);ui_unlock();return;}
+    if (!strcmp(sub,"demo")) {
+        ui_lock();
+        if (!ai_pending()) ai_reply("Привет! Я здесь. Как прошёл твой день?", "love");
+        ui_unlock();
+        return;
+    }
+    if (!strcmp(sub,"status")) {
+        ai_cfg_t c;
+        cfg_load(&c);
+        printf("AI_READY wifi=%d key=%d url=%d model=%d stt=%d\n",
+               !!c.ssid[0],!!c.key[0],!!c.url[0],!!c.model[0],!!c.stt[0]);
+        return;
+    }
+    if (!strcmp(sub,"scan")) {
+        char err[64]="";
+        if (!wifi_boot(err,sizeof err)) { printf("SCAN boot failed: %s\n",err); return; }
+        esp_wifi_start();
+        wifi_scan_config_t sc={0};
+        esp_err_t e=esp_wifi_scan_start(&sc,true);
+        uint16_t n=20; wifi_ap_record_t recs[20];
+        if (e==ESP_OK) e=esp_wifi_scan_get_ap_records(&n,recs);
+        if (e!=ESP_OK) printf("SCAN failed %s\n",esp_err_to_name(e));
+        else for(int i=0;i<n;i++) printf("AP %s rssi=%d ch=%d auth=%d\n",(char*)recs[i].ssid,recs[i].rssi,recs[i].primary,recs[i].authmode);
+        esp_wifi_stop();
+        return;
+    }
     if (!strcmp(sub, "ssid") && n > 2) url_decode(arg[2]), cfg_put("ai_ssid", arg[2]), printf("ai: ssid сохранён\n");
     else if (!strcmp(sub, "pass") && n > 2) url_decode(arg[2]), cfg_put("ai_pass", arg[2]), printf("ai: пароль сохранён\n");
     else if (!strcmp(sub, "key") && n > 2) cfg_put("ai_key", arg[2]), printf("ai: ключ сохранён\n");
@@ -663,4 +775,11 @@ void ai_command(int n, char **arg)
         }
         ai_ask(q);
     } else printf("ai: ssid|pass|key|url|model|stt|name|facts|test|ask\n");
+    if(!strcmp(sub,"key")||!strcmp(sub,"ssid")){
+        ai_cfg_t cfg;
+        cfg_load(&cfg);
+        ui_lock();
+        strcpy(net_name,cfg.ssid); net_key=!!cfg.key[0];
+        ui_unlock();
+    }
 }

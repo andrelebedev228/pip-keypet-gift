@@ -75,7 +75,7 @@ select{width:auto}
     <div class="node" id="n4"><div class="q"><span><b>5.</b> Какая нужда ниже своей черты сильнее всех</span><span class="res" id="n4r"></span></div><div id="urges"></div>
       <div class="small" id="n4d"></div></div>
     <div class="node" id="n5"><div class="q"><span><b>6.</b> Ночь (22–6) и энергия &lt; 0.5?</span><span class="res">→ sleepy</span></div><div class="small" id="n5d"></div></div>
-    <div class="node" id="n6"><div class="q"><span><b>7.</b> Чем занят: проснулся, гуляет, на зарядке</span><span class="res" id="n6r"></span></div><div class="small" id="n6d"></div></div>
+    <div class="node" id="n6"><div class="q"><span><b>7.</b> Чем занят: проснулся, на зарядке</span><span class="res" id="n6r"></span></div><div class="small" id="n6d"></div></div>
     <div class="node" id="n7"><div class="q"><span><b>8.</b> Как в целом живётся (валентность) → палитра дня</span><span class="res" id="n7r"></span></div>
       <div class="gauge" id="gauge"></div>
       <div class="small" id="vexp"></div>
@@ -90,7 +90,7 @@ select{width:auto}
     <div class="strip" id="strip"></div>
     <div class="small" style="margin-top:6px">
       <span style="color:#ff9f0a">■ еда</span> <span style="color:#5aa9ff">■ энергия</span> <span style="color:#bf5af2">■ веселье</span>
-      <span style="color:#ff375f">■ внимание</span> <span style="color:#34c759">■ прогулки</span> <span style="color:#e8e6e1">■ валентность</span> ·
+      <span style="color:#ff375f">■ внимание</span> <span style="color:#e8e6e1">■ валентность</span> ·
       полоса: <span style="color:#bf5af2">карточка</span> <span style="color:#ff9f0a">тело</span> <span style="color:#ffd60a">послевкусие</span>
       <span style="color:#ff453a">нужда</span> <span style="color:#5aa9ff">ночь</span> <span style="color:#64d2ff">занят</span> <span style="color:#34c759">хорошо</span>
       <span style="color:#8e8e93">так себе</span> <span style="color:#555">плохо</span> <span style="color:#333">спит</span>.
@@ -133,8 +133,8 @@ select{width:auto}
 </main>
 <div id="tip"></div>
 <script>
-const NEED = ['еда', 'энергия', 'веселье', 'внимание', 'прогулки'];
-const NEEDC = ['#ff9f0a', '#5aa9ff', '#bf5af2', '#ff375f', '#34c759'];
+const NEED = ['еда', 'энергия', 'веселье', 'внимание'];
+const NEEDC = ['#ff9f0a', '#5aa9ff', '#bf5af2', '#ff375f'];
 const POOLS = ['great', 'good', 'meh', 'low'];
 // the palettes as in ui/pet.c pet_mood_why (day, then evening); the number is the weight
 const POOLM = [
@@ -145,7 +145,7 @@ const POOLM = [
 const BODY = ['батарея почти пуста → sick', 'две нужды на нуле → sick (по очереди с нуждами)', 'батарея садится → tired', 'батарея ниже нормы → nervous'];
 const AFTER = [['выиграл у тебя', 'smug'], ['проиграл', 'indignant'], ['рекорд в игре', 'amazed'], ['испуг: громкий звук или уронили', 'afraid'],
   ['пачка уведомлений', 'dismayed'], ['обида: долго не заходили', 'hurt'], ['рад, что вернулись', 'happy'], ['надоели тычки', 'annoyed']];
-const SITU = [['только проснулся', 'sleepy'], ['гуляет', 'curious / amazed'], ['на зарядке', 'comfy']];
+const SITU = [['только проснулся', 'sleepy'], ['—', '—'], ['на зарядке', 'comfy']];
 const FEAT = ['тряска', 'подуть', 'лицом вниз', 'голос', 'батарея', 'время идёт', 'громкий звук'];
 // the knobs of the tree (ui/pet.c pet_knobs[]): group, label
 const KNOB = {
@@ -154,7 +154,7 @@ const KNOB = {
   stale: ['нужды', 'другое лицо через, мин'], sick_line: ['нужды', 'sick: две нужды ниже'],
   rare_chance: ['редкая карточка', 'шанс в день'], rare_min: ['редкая карточка', 'длится, мин'],
   bat_low: ['батарея', 'nervous ниже, %'], bat_tired: ['батарея', 'tired ниже, %'], bat_empty: ['батарея', 'sick ниже, %'],
-  waking_min: ['чем занят', 'сонный после пробуждения, мин'], walk_now: ['чем занят', 'прогулка: шагов недавно'],
+  waking_min: ['чем занят', 'сонный после пробуждения, мин'],
   away_h: ['встреча', 'не трогали, ч бодрствования'], sulk_love: ['встреча', 'обида, если внимание <'],
   after_win: ['послевкусие, с', 'выиграл → smug'], after_lose: ['послевкусие, с', 'проиграл → indignant'],
   after_record: ['послевкусие, с', 'рекорд → amazed'], after_fright: ['послевкусие, с', 'испуг → afraid'],
@@ -281,7 +281,7 @@ function render() {
   document.querySelectorAll('#moods button').forEach(b => b.classList.toggle('on', +b.dataset.i === st.mi));
   document.querySelectorAll('#feats button').forEach(b => b.classList.toggle('on', !!(st.feat >> b.dataset.f & 1)));
   $('auto').classList.toggle('on', !!st.auto);
-  st.n.forEach((v, i) => needS[i].set(v)); dayS.set(st.day); annS.set(st.an);
+  st.n.slice(0,4).forEach((v, i) => needS[i].set(v)); dayS.set(st.day); annS.set(st.an);
   // the tree, with the branch taken lit
   const [kind, which, val] = st.why, nm = i => names[i] || i;
   for (let k = 0; k < 8; k++) $('n' + k).className = 'node' + (k === kind ? ' hit' : k < kind ? ' pass' : '');
@@ -313,9 +313,8 @@ function render() {
     `лицо, другое лицо, остальное дерево (батарея — через раз)` + (hk >= 0 ? ` · сейчас держится «${held}» ${mins(hs)}` : '');
   $('n5d').textContent = `сейчас ${st.h}:00, энергия ${st.n[1].toFixed(2)}`;
   $('n6r').textContent = kind === 6 ? '→ ' + SITU[which][1] : '';
-  $('n6d').textContent = `проснулся ${st.wake < 0 ? '—' : mins(st.wake) + ' назад'} (сонный ${kn('waking_min')} мин) · шаги недавно ${st.wk.toFixed(0)}` +
-    ` (прогулка от ${kn('walk_now')}) · ${st.ch ? 'на зарядке' : 'не на зарядке'} · не трогали ${st.un.toFixed(1)} ч`;
-  const avg = st.n.reduce((a, b) => a + b) / 5;
+  $('n6d').textContent = `проснулся ${st.wake < 0 ? '—' : mins(st.wake) + ' назад'} (сонный ${kn('waking_min')} мин) · ${st.ch ? 'на зарядке' : 'не на зарядке'} · не трогали ${st.un.toFixed(1)} ч`;
+  const avg = st.n.slice(0,4).reduce((a, b) => a + b) / 4;
   $('vexp').textContent = `валентность ${st.v.toFixed(2)} = (среднее нужд ${avg.toFixed(2)} − 0.5)·2 + настрой дня ${st.day.toFixed(2)}·0.5 − раздражение ${st.an.toFixed(1)}·0.1`;
   const pool = kind === 7 ? which : -1;
   $('pools').innerHTML = POOLM.map((m, k) => `<span style="color:${k === pool ? 'var(--acc)' : 'inherit'}">${k >= 4 ? 'вечер ' : ''}${POOLS[k & 3]}: ${m.join(', ')}</span>`).join('<br>') +

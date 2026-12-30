@@ -571,10 +571,143 @@ FACE_HOT static void frame_rows(void *ctx, int y0, int y1)
 
 void (*face_parallel)(void (*job)(void *ctx, int y0, int y1), void *ctx, int y0, int y1);
 void (*face_start)(face_t *f, uint16_t *buf, int w, int h);
+
+#include "moods.h"
+typedef struct { float height, angle, bow, asym, sweep, bob; } cat_pose_t;
+static const cat_pose_t poses[PIP_MOOD_COUNT] = {
+    [PIP_NEUTRAL] = {1, .28, 1, 0, 0, 0},
+    [PIP_HAPPY] = {.74, .13, 1.65, 0, 0, 18},
+    [PIP_SAD] = {.83, -.41, .56, 0, 0, -12},
+    [PIP_ANGRY] = {.83, .58, .18, 0, 4, 5},
+    [PIP_SURPRISED] = {1.69, .06, 1, 0, 0, 18},
+    [PIP_SLEEPY] = {.52, .12, .52, 0, 0, -15},
+    [PIP_ASLEEP] = {.105, 0, .42, 0, 0, 0},
+    [PIP_SKEPTICAL] = {.7, .06, .74, .37, 0, 0},
+    [PIP_CURIOUS] = {1.26, .15, 1, .24, 24, 6},
+    [PIP_LOVE] = {.88, .18, 1.58, 0, 0, 8},
+    [PIP_DIZZY] = {.94, .17, .75, .25, 19, 16},
+    [PIP_OUCH] = {.22, .44, 1.42, 0, 7, 11},
+    [PIP_STONED] = {.54, -.08, .95, .12, 13, -4},
+    [PIP_PINKEYE] = {.74, .18, .6, -.32, 0, 0},
+    [PIP_NAUSEOUS] = {.6, -.2, -.5, .1, 9, -9},
+    [PIP_SICK] = {.55, -.28, .56, 0, 4, -8},
+    [PIP_TIRED] = {.48, -.15, .22, .08, 0, -7},
+    [PIP_EXHAUSTED] = {.26, -.24, .1, 0, 0, -17},
+    [PIP_ANNOYED] = {.57, .33, .2, .1, 8, 0},
+    [PIP_FURIOUS] = {.77, .64, .09, 0, 6, 8},
+    [PIP_RAGE] = {1.04, .68, .15, 0, 10, 12},
+    [PIP_SWEARING] = {.85, .51, .2, .14, 8, 14},
+    [PIP_INDIGNANT] = {1.32, .42, .65, -.25, 0, 14},
+    [PIP_BELLIGERENT] = {.84, .49, .42, 0, 12, 4},
+    [PIP_HURT] = {.74, -.34, .64, .14, -17, -7},
+    [PIP_DISGUSTED] = {.57, -.18, -.48, .26, -14, 5},
+    [PIP_SUSPICIOUS] = {.42, .23, .32, -.08, 25, 0},
+    [PIP_CYNICAL] = {.54, .09, .21, -.25, 9, 2},
+    [PIP_AFRAID] = {1.48, -.32, .84, 0, 6, 5},
+    [PIP_NERVOUS] = {1.08, -.17, .94, .1, 21, 3},
+    [PIP_DESPONDENT] = {.6, -.48, -.25, 0, 0, -16},
+    [PIP_LONELY] = {.82, -.29, .8, 0, -21, -5},
+    [PIP_GLOOMY] = {.55, -.2, -.33, 0, 0, -8},
+    [PIP_DULL] = {.51, 0, .12, 0, 0, 0},
+    [PIP_SHY] = {.72, -.06, 1.35, .08, 16, -9},
+    [PIP_SMUG] = {.63, .18, 1.08, -.18, 7, 7},
+    [PIP_BORED] = {.4, .02, .19, .09, 15, 3},
+    [PIP_SHOCKED] = {1.91, .01, .92, 0, 3, 19},
+    [PIP_DISMAYED] = {1.2, -.36, .44, .2, 9, -4},
+    [PIP_PUZZLED] = {.97, .03, .77, .42, 10, 8},
+    [PIP_AMAZED] = {1.42, .1, 1.36, 0, 0, 15},
+    [PIP_CHEEKY] = {.97, .26, 1.25, 0, 13, 9},
+    [PIP_CONTENT] = {.59, .09, 1.68, 0, 0, 5},
+    [PIP_COMFY] = {.4, .04, 1.19, 0, 6, 0},
+    [PIP_YES] = {.86, .23, 1.23, 0, 0, 20},
+    [PIP_NO] = {.76, .24, .78, 0, 26, 0},
+};
+
+static void cat_pixel(face_t *f, uint16_t *buf, int w, int h, int x, int y, uint16_t rgb, float alpha)
+{
+    if ((unsigned)x >= (unsigned)w || (unsigned)y >= (unsigned)h || alpha <= 0) return;
+    if (alpha < 1) rgb = ((int)((rgb>>11)*alpha)<<11) | ((int)(((rgb>>5)&63)*alpha)<<5) | (int)((rgb&31)*alpha);
+    buf[y*w+x] = f->swapped ? (uint16_t)(rgb<<8 | rgb>>8) : rgb;
+}
+
+/* Each column follows a curved centre line. The narrow end faces the nose. */
+static face_rect_t cat_draw(face_t *f, uint16_t *buf, int w, int h)
+{
+    face_rect_t dirty = {0,0,-1,-1};
+    for (int i=0;i<4;i++) {
+        face_rect_t r=f->drawn[i];
+        dirty=rect_union(dirty,r);
+        if (r.x2>=r.x1) for (int y=r.y1;y<=r.y2;y++)
+            memset(buf+w*y+r.x1,0,(r.x2-r.x1+1)*sizeof(*buf));
+        f->drawn[i]=(face_rect_t){0,0,-1,-1};
+    }
+    int m=f->cat_mood;
+    cat_pose_t p=poses[m];
+    float t=f->cat_time, wave=sinf(2*t), lift=.5f-.5f*cosf(4*t);
+    if(f->listening) p=(cat_pose_t){1.25f,.10f,1,.20f,3,3};
+    uint16_t ink=m==PIP_LOVE?0xfd59:m==PIP_RAGE||m==PIP_FURIOUS?0xfbae:
+        m==PIP_NAUSEOUS?0xbfb5:m==PIP_ASLEEP?0x8515:0xdfff;
+    for(int i=0;i<2;i++){
+        eye_t *e=&f->eye[i];
+        float side=i?1:-1, scale=f->talking?.74f:1;
+        float gaze=(e->look_x+e->yaw)*24;
+        float sweep=p.sweep*(m==PIP_NO?sinf(11*t):m==PIP_NERVOUS?sinf(7*t):wave);
+        float cx=w*.5f+scale*(side*94+gaze+sweep+22*(e->yaw-side*.275f));
+        float cy=(f->talking?133:h*.5f)+scale*(.44f*(e->y-h*.5f)+p.bob*(m==PIP_YES?sinf(11*t):lift)*-1+side*p.asym*21*wave);
+        if(m==PIP_DIZZY) cy+=side*cosf(t*6)*14;
+        if(f->listening) cy+=side*6+4*sinf(t*8);
+        float rx=scale*(m==PIP_LONELY?56:71), op=f->cat_open[i];
+        float height=fmaxf(.095f,(p.height+side*p.asym)*op*(1+.05f*wave));
+        float angle=p.angle*op, bow=p.bow*(.35f+.65f*op);
+        if(m==PIP_ASLEEP) bow=.42f;
+        if(f->listening) ink=0x8fff;
+        if(m==PIP_PINKEYE) ink=i?0xdfff:0xfc91;
+        if(m==PIP_AFRAID) ink=0xb6df;
+        if(m==PIP_GLOOMY) ink=0x9539;
+        if(m==PIP_LOVE) rx*=1+.05f*sinf(t*8);
+        if(m==PIP_STONED) angle+=.12f*sinf(2*t+side);
+        if(m==PIP_FURIOUS||m==PIP_RAGE) cx+=sinf(t*46)*3;
+        if(m==PIP_SHOCKED) height*=1+.12f*sinf(t*12);
+        int x0=fmaxf(0,cx-rx-4),x1=fminf(w-1,cx+rx+4);
+        int y0=fmaxf(0,cy-100*scale),y1=fminf(h-1,cy+100*scale);
+        f->drawn[i]=(face_rect_t){x0,y0,x1,y1};
+        dirty=rect_union(dirty,f->drawn[i]);
+        for(int x=x0;x<=x1;x++){
+            float u=(cx-x)*side/rx;
+            if(fabsf(u)>=1) continue;
+            float mid=cy+scale*(angle*70*u+bow*(17*u*u-7));
+            float thick=scale*23*height*sqrtf(1-u*u*u*u)*(1-.19f*u);
+            if(m==PIP_LOVE && op>.4f){
+                float heart=scale*op*(16*sqrtf(fabsf(u))-8);
+                mid-=heart;
+                thick+=scale*op*6*(1-fabsf(u));
+            }
+            int top=fmaxf(y0,mid-thick-3),bot=fminf(y1,mid+thick+3);
+            for(int y=top;y<=bot;y++){
+                float edge=thick-fabsf(y-mid);
+                cat_pixel(f,buf,w,h,x,y,ink,edge>=0?edge+.55f:.12f*(1+edge/3));
+            }
+            if((m==PIP_SHY||m==PIP_LOVE||m==PIP_COMFY)&&fabsf(u+.34f)<.29f){
+                for(int y=0;y<13;y++) if(((x+y/3)%10)<4)
+                    cat_pixel(f,buf,w,h,x,(int)(cy+scale*55)+y,0xfc13,.85f);
+            }
+            if((m==PIP_SAD||m==PIP_DESPONDENT)&&i==1&&fabsf(u+.7f)<.075f){
+                float phase=t*.6f-floorf(t*.6f);
+                for(int y=0;y<15;y++){
+                    float r=(u+.7f)*15, v=(y-8)*.13f;
+                    if(r*r+v*v<1) cat_pixel(f,buf,w,h,x,(int)(cy+scale*(43+33*phase))+y,0x55ff,1-phase);
+                }
+            }
+        }
+    }
+    return dirty;
+}
+
 volatile int face_busy;
 
 face_rect_t face_draw(face_t *f, uint16_t *buf, int w, int h)
 {
+    if (f->cat) return cat_draw(f,buf,w,h);
     static frame_t fr; /* one frame at a time */
     face_rect_t dirty = {0, 0, -1, -1}, none = {0, 0, -1, -1};
     fr.f = f, fr.buf = buf, fr.w = w, fr.h = h;

@@ -11,9 +11,6 @@
 #define FUN_AWAKE 0.08f
 #define LOVE_AWAKE 0.07f
 #define LOVE_ASLEEP 0.02f
-#define WALK_AWAKE 0.06f
-#define WALK_ASLEEP 0.02f
-#define WALK_PER_STEP 0.0005f /* 1000 steps = half a walk */
 #define SLOT 300              /* s: a palette mood holds this long */
 
 static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
@@ -33,13 +30,13 @@ pet_tune_t pet_tune = {
     .urges = {{0, .10f, PIP_ANGRY, PIP_FURIOUS},      {0, .22f, PIP_ANNOYED, PIP_BELLIGERENT}, /* hangry */
               {1, .12f, PIP_EXHAUSTED, PIP_DULL},     {1, .25f, PIP_TIRED, PIP_SLEEPY},
               {3, .10f, PIP_LONELY, PIP_DESPONDENT},  {3, .22f, PIP_HURT, PIP_SAD},
-              {2, .12f, PIP_BORED, PIP_CYNICAL},      {4, .10f, PIP_GLOOMY, PIP_NERVOUS}}, /* cooped up, restless */
+              {2, .12f, PIP_BORED, PIP_CYNICAL}},
     .great = 0.55f, .good = 0.25f, .meh = -0.1f, .hyst = 0.05f, .evening_h = 20,
     .stale = 30, .drift = 0.08f,
     .rare_chance = 1 / 30.0f, .rare_min = 20,
     .sick_line = 0.08f,
     .bat_low = 20, .bat_tired = 10, .bat_empty = 4,
-    .waking_min = 15, .walk_now = 20,
+    .waking_min = 15,
     .away_h = 4, .sulk_love = 0.35f,
     .after_win = 180, .after_lose = 120, .after_record = 120, .after_fright = 30, .after_flood = 60, .after_sulk = 180,
     .after_missed = 60, .after_fed_up = 60,
@@ -56,7 +53,7 @@ const pet_knob_t pet_knobs[] = {
     K(great, -1, 1), K(good, -1, 1), K(meh, -1, 1), K(hyst, 0, 0.3f), K(evening_h, 15, 23), K(stale, 5, 180), K(drift, 0, 0.5f),
     K(rare_chance, 0, 1), K(rare_min, 1, 120), K(sick_line, 0, 0.3f),
     K(bat_low, 0, 50), K(bat_tired, 0, 30), K(bat_empty, 0, 15),
-    K(waking_min, 0, 60), K(walk_now, 3, 60), K(away_h, 0.5f, 12), K(sulk_love, 0, 1),
+    K(waking_min, 0, 60), K(away_h, 0.5f, 12), K(sulk_love, 0, 1),
     K(after_win, 0, 900), K(after_lose, 0, 900), K(after_record, 0, 900), K(after_fright, 0, 300), K(after_flood, 0, 300),
     K(after_sulk, 0, 900), K(after_missed, 0, 300), K(after_fed_up, 0, 300),
     K(loud_db, 50, 110), K(loud_jump, 5, 50), K(shock_db, 60, 120), K(flood_n, 2, 8), K(flood_s, 5, 120),
@@ -75,9 +72,7 @@ float *pet_knob(const char *name)
 
 static void new_day(pet_t *p, int32_t day, int tz_min)
 {
-    /* yesterday's walks set the tone; the rest is just how the day goes */
-    float walked = p->steps_today >= 4000 ? 0.2f : p->steps_today < 500 ? -0.15f : 0;
-    p->day_base = p->day_mood = clamp1(rnd(&p->rng, -0.35f, 0.35f) + walked);
+    p->day_base = p->day_mood = clamp1(rnd(&p->rng, -0.35f, 0.35f));
     p->steps_today = 0;
     p->day = day;
     /* now and then a day deals a rare card: twenty odd minutes some time in the afternoon */
@@ -93,9 +88,9 @@ void pet_init(pet_t *p, int64_t now, int tz_min, uint32_t seed)
     memset(p, 0, sizeof *p);
     p->version = PET_VERSION;
     p->last = now;
-    p->food = p->energy = p->fun = p->love = p->walk = 0.9f;
+    p->food = p->energy = p->fun = p->love = 0.9f;
+    p->walk = 1; /* reserved field for old storage and serial clients */
     p->rng = seed ? seed : 0x9E3779B9u;
-    p->steps_today = 1000; /* no grudge on the first day */
     p->bat = p->after_mood = p->pool = p->hold = p->cur = p->prev = -1;
     new_day(p, pet_day(now, tz_min), tz_min);
 }
@@ -109,12 +104,12 @@ static void advance(pet_t *p, int64_t t, int dt, int tz_min)
     else if (local(t, tz_min) / 3600 != local(t + dt, tz_min) / 3600) /* on the hour the day's mood wanders, tethered to the morning's */
         p->day_mood = clamp1(p->day_mood + rnd(&p->rng, -pet_tune.drift, pet_tune.drift) + (p->day_base - p->day_mood) * 0.3f);
     if (p->asleep) {
-        p->food -= FOOD_ASLEEP * h, p->energy += ENERGY_ASLEEP * h, p->love -= LOVE_ASLEEP * h, p->walk -= WALK_ASLEEP * h;
+        p->food -= FOOD_ASLEEP * h, p->energy += ENERGY_ASLEEP * h, p->love -= LOVE_ASLEEP * h;
         bool day_time = hour >= 7 && hour < 23;
         if (!p->bedded && ((p->energy >= 0.95f && day_time) || (hour >= 9 && hour < 21 && p->energy >= 0.6f))) p->asleep = false, p->woke_at = t + dt;
     } else {
         p->food -= FOOD_AWAKE * h, p->energy -= ENERGY_AWAKE * h, p->fun -= FUN_AWAKE * h;
-        p->love -= LOVE_AWAKE * h, p->walk -= WALK_AWAKE * h;
+        p->love -= LOVE_AWAKE * h;
         p->unseen += h;
         bool night = hour >= 23 || hour < 7;
         if (((night && p->energy < 0.6f) || p->energy < 0.06f) && t >= p->up_until) p->asleep = true, p->after_mood = -1;
@@ -123,7 +118,7 @@ static void advance(pet_t *p, int64_t t, int dt, int tz_min)
     p->stride *= expf(-dt / 30.0f);
     if (p->after_mood >= 0 && t + dt >= p->after_until) p->after_mood = -1;
     p->food = clamp01(p->food), p->energy = clamp01(p->energy), p->fun = clamp01(p->fun);
-    p->love = clamp01(p->love), p->walk = clamp01(p->walk);
+    p->love = clamp01(p->love), p->walk = 1;
 }
 
 void pet_update(pet_t *p, int64_t now, int tz_min)
@@ -169,8 +164,7 @@ int pet_event(pet_t *p, int ev)
         return -1;
     case PET_POKE: p->annoy += 1, p->love = clamp01(p->love - 0.01f); return -1;
     case PET_STEP:
-        p->steps_today++, p->walk = clamp01(p->walk + WALK_PER_STEP), p->fun = clamp01(p->fun + 0.00005f);
-        p->stride = fminf(p->stride + 1, 100);
+        p->steps_today++; /* clock pedometer only */
         return -1;
     case PET_SHAKE: p->annoy += 0.5f, p->fun = clamp01(p->fun + 0.03f); return -1;
     case PET_WAKE: {
@@ -219,7 +213,7 @@ void pet_rare_now(pet_t *p, int mood)
 
 float pet_valence(const pet_t *p)
 {
-    float avg = (p->food + p->energy + p->fun + p->love + p->walk) / 5;
+    float avg = (p->food + p->energy + p->fun + p->love) / 4;
     return fmaxf(-1, fminf(1, (avg - 0.5f) * 2 + p->day_mood * 0.5f - p->annoy * 0.1f));
 }
 
@@ -279,10 +273,10 @@ int pet_mood_why(const pet_t *p, int tz_min, pet_why_t *why)
        5 minutes and two gone at once make him ill now and then; held long, the need shows its other face, then
        leaves a turn to the rest of the tree */
     const pet_urge_t *urges = k->urges;
-    const float needs[5] = {p->food, p->energy, p->fun, p->love, p->walk};
+    const float needs[4] = {p->food, p->energy, p->fun, p->love};
     float sev[PET_URGES], worst = 0;
     int u = -1, gone = 0, turns[PET_URGES], n = 0;
-    for (int i = 0; i < 5; i++) gone += needs[i] < k->sick_line;
+    for (int i = 0; i < 4; i++) gone += needs[i] < k->sick_line;
     for (int i = 0; i < PET_URGES; i++) {
         sev[i] = (urges[i].line - needs[urges[i].need]) / urges[i].line;
         for (int j = 0; j < PET_URGES; j++) /* of two lines on one need, the deeper one speaks */
@@ -304,9 +298,8 @@ int pet_mood_why(const pet_t *p, int tz_min, pet_why_t *why)
 #undef HELD
     if ((hour >= 22 || hour < 6) && p->energy < 0.5f) return out(why, PET_WHY_NIGHT, 0, p->energy, hold, PIP_SLEEPY);
 
-    /* what he is doing: still waking up, out on a walk, on the charger */
+    /* what he is doing: still waking up, on the charger */
     if (p->woke_at && now - p->woke_at < (int64_t)(k->waking_min * 60)) return out(why, PET_WHY_SITU, PET_SITU_WAKING, 0, hold, PIP_SLEEPY);
-    if (p->stride > k->walk_now) return out(why, PET_WHY_SITU, PET_SITU_WALK, p->stride, hold, slot % 2 ? PIP_AMAZED : PIP_CURIOUS);
     if (p->charging && now - p->charge_since > 60) return out(why, PET_WHY_SITU, PET_SITU_CHARGE, 0, hold, PIP_COMFY);
 
     /* otherwise, how good life is picks the palette (it sticks a little: no flicking across a line), the evening calms

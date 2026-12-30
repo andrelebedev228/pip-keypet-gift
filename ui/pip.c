@@ -1,4 +1,9 @@
 #include "pip.h"
+#include "ai.h"
+#include "phone.h"
+static bool cat_enabled=true;
+bool pip_cat(void) { return cat_enabled; }
+void pip_set_cat(bool on) { cat_enabled=on; }
 #include "face.h"
 #include "imu.h"
 #include "mic.h"
@@ -235,8 +240,10 @@ void pip_eco(bool on) { s.eco = on; }
 bool pip_eco_on(void) { return s.eco; }
 /* The face is the battery after the panel. Full rate only while something is happening; otherwise 30 fps (20 in eco).
    The same idea as the tick timer below, but honest about what is on screen: a reaction or a touch is worth 60 fps. */
+static bool dock_sleep;
 static uint32_t frame_gap(void)
 {
+    if (dock_sleep) return 125;
     if (s.eco) return ECO_FRAME_MS;
     if (s.touching || s.react_mood >= 0 || s.intro >= 0 || lv_tick_elaps(s.last_seen_ms) < 4000) return ACTIVE_FRAME_MS;
     return CALM_FRAME_MS;
@@ -248,7 +255,7 @@ void *pip_pet(void) { return &s.pet; }
 
 static void say(int sound)
 {
-    if (sound < 0 || !FEAT(PIP_F_VOICE)) return;
+    if (ai_present() || dock_sleep || sound < 0 || !FEAT(PIP_F_VOICE)) return;
     voice_say(sound);
     s.last_voice = s.t;
 }
@@ -354,12 +361,13 @@ bool pip_display_on(void) { return !s.dark; }
 static struct {
     int after;      /* seconds to sleep, 0 = never */
     float idle, lp[3], g[3];
-    bool dozed, dim, hold;
+    bool dozed, dim, hold, usb;
+    uint32_t sound_ms;
 } pw = {.after = 30};
 void pip_power(int seconds) { pw.after = seconds < 0 ? 0 : seconds, pw.idle = 0; }
 int pip_power_after(void) { return pw.after; }
 void pip_hold_awake(bool on) { pw.hold = on; }
-int pip_display_level(void) { return s.dark ? 0 : pw.dim ? 20 : 100; }
+int pip_display_level(void) { return s.dark ? 0 : dock_sleep ? 1 : pw.dim ? 20 : 100; }
 
 static void light_up(void)
 {
@@ -367,6 +375,29 @@ static void light_up(void)
     s.dark = false;
     s.last_seen_ms = lv_tick_get(); /* just woke: a few seconds of full frame rate */
     s.dark_in = s.imu.face_down && FEAT(PIP_F_FACEDOWN) ? DARK_AGAIN_S : 0;
+}
+
+bool pip_dock_idle(void) { return pw.usb && pw.idle >= 30 && !pw.hold; }
+
+void pip_dock(bool usb, int hour)
+{
+    /* Count quiet time on USB even before midnight. Ignore the speaker and
+       short spikes. Keep listening locally, subject to the existing mic settings. */
+    static unsigned loud;
+    if (usb && mic_on() && pip_mic_wanted() && !voice_busy() &&
+        mic_db() >= 48 && mic_db() >= s.room_db + 6) {
+        if (loud < 5) ++loud;
+    } else loud = 0;
+    if (!pw.usb || pw.idle < 1 || loud >= 5) pw.sound_ms = lv_tick_get();
+    if (pw.usb && !usb && !s.dark) pw.idle = 0;
+    pw.usb = usb;
+    if (usb && pw.dozed && !(s.imu.face_down && FEAT(PIP_F_FACEDOWN))) {
+        light_up();
+        pw.idle = 30;
+    }
+    /* -1 means no clock yet: use the quiet timer alone. */
+    dock_sleep = usb && hour < 6 && pw.idle >= 15 && !pw.hold &&
+                 lv_tick_elaps(pw.sound_ms) >= 1800000U;
 }
 
 void pip_seen(void)
@@ -588,6 +619,10 @@ static void power(float dt)
     }
     pw.idle += dt;
     if (pw.hold) pw.idle = 0;
+    if (pw.usb && !s.dark) {
+        pw.dim = pw.idle >= 10;
+        return;
+    }
     if (s.dark || pw.after <= 0) { pw.dim = false; return; }
     pw.dim = pw.idle > pw.after - fminf(DIM_BEFORE_S, pw.after * 0.5f);
     if (pw.idle > pw.after) {
@@ -599,6 +634,7 @@ static void power(float dt)
 static void update(float dt)
 {
     power(dt);
+    if (ai_present()) pw.idle = 0;
     /* reactions */
     s.annoy = fmaxf(0, s.annoy - dt * 0.4f);
     s.shakes = fmaxf(0, s.shakes - dt / 20); /* three shakes within about a minute */
@@ -641,7 +677,8 @@ static void update(float dt)
             react(r, 3.0f, said[r]);
         }
     }
-    int mood = s.react_mood >= 0 ? s.react_mood : s.mood;
+    int mood = dock_sleep ? PIP_ASLEEP : s.react_mood >= 0 ? s.react_mood : s.mood;
+    if (ai_present()) mood=ai_expression();
     if (mood != s.shown) {
         /* his own mood swings get a comment now and then, not every time */
         if (s.react_mood < 0 && s.t - s.last_voice > 15 && lv_rand(0, 100) < 35) say(mood_voice(mood));
@@ -730,6 +767,11 @@ static void update(float dt)
     float swing = sinf(s.t * 13); /* yes / no: the head swings about twice a second, the pupils stay on you */
     float hy = s.head_yaw.x + s.wag.x * swing, hp = s.head_pitch.x + s.nod.x * swing, hr = s.head_roll.x;
     float open = fmaxf(s.open.x, 0) * (1 - shut), sq = s.squash.x;
+    s.face.cat=cat_enabled;
+    s.face.cat_time=s.t;
+    s.face.cat_mood=mood;
+    s.face.talking=ai_present();
+    s.face.listening=ai_listening();
     float trem = fmaxf(s.tremble.x, 0), jx = frand(-1, 1) * trem, jy = frand(-1, 1) * trem;
     for (int i = 0; i < 2; i++) {
         float side = i ? 1.0f : -1.0f;
@@ -744,6 +786,7 @@ static void update(float dt)
         if (i) k *= 1 + m->size_asym;
         e->w = sh->w * k * (1 + 0.12f * (1 - open)) * (1 - 0.5f * sq);
         e->h = sh->h * k * open * (1 + sq) * (i ? 1 - 0.95f * wink : 1);
+        s.face.cat_open[i]=fminf(1.1f,open*(1+sq)*(i?1-.94f*wink:1));
         e->depth = sh->w * k * 0.5f; /* flatter discs foreshorten more when turned away */
         y0 += (sh->h * k - e->h) * 0.25f; /* closing settles toward the lower half */
         e->x = cx + x0 * cosf(hr) - y0 * sinf(hr) + jx + frand(-0.3f, 0.3f) * trem;
@@ -777,8 +820,19 @@ static void update(float dt)
                                                  (uint8_t)(fminf(fmaxf(s.tint[2].x, 0), 1) * 255)));
     s.face.blush = fmaxf(s.blush.x, 0);
     /* the screen is dark: no rain, no bobbing "?" - they would keep LVGL drawing for nobody */
-    effects(s.dark ? FX_NONE : m->fx, dt);
-    const char *text = s.dark ? NULL : m->text;
+    /* Brief showers only, including when a reaction interrupts gloomy. */
+    static uint32_t rain_start;
+    static bool rained;
+    int fx = s.dark ? FX_NONE : m->fx;
+    if (fx == FX_RAIN) {
+        if (!rained || lv_tick_elaps(rain_start) >= 300000U) {
+            rain_start = lv_tick_get();
+            rained = true;
+        }
+        if (lv_tick_elaps(rain_start) >= 6000U) fx = FX_NONE;
+    }
+    effects(ai_present()?FX_NONE:fx, dt);
+    const char *text = s.dark || ai_present() ? NULL : m->text;
 
     /* text above the eyes: swearing shakes, a question mark bobs */
     if (text != s.text_shown) {
@@ -803,6 +857,12 @@ static void update(float dt)
         }
         if (worst <= 0) break;
         for (int i = 0; i < 2; i++) s.face.eye[i].x += mx, s.face.eye[i].y += my;
+    }
+    if(ai_present() && !cat_enabled) for(int i=0;i<2;i++){
+        eye_t *e=&s.face.eye[i];
+        e->x=233+(e->x-233)*.62f;
+        e->y=127+(e->y-233)*.37f;
+        e->w*=.6f; e->h*=.6f; e->depth*=.6f;
     }
 }
 
@@ -1061,6 +1121,8 @@ void pip_create(lv_obj_t *parent)
     lv_obj_add_event_cb(s.canvas, touch_cb, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(s.canvas, touch_cb, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(s.canvas, touch_cb, LV_EVENT_PRESS_LOST, NULL);
+    ai_attach(parent);
+    phone_glance_attach(parent); /* the phone's track or an unread note under the face */
     dev_create(parent); /* over the canvas */
 
     s.face.color = 0xFFFF;
