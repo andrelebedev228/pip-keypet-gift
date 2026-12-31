@@ -50,7 +50,10 @@ bool ble_adv_state(void);
 void ble_adv_restart(void);
  /* the USB debug link: status out, commands in (tools/pipdebug.py) */
 
+void clock_set_style(int style);
+void clock_on_style(void (*cb)(int style));
 void wake_init(void);
+void wake_set_enabled(bool on);
 void wake_power(bool usb);
 bool wake_wanted(void);
 void wake_feed(const int16_t *pcm);

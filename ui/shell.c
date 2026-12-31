@@ -772,8 +772,9 @@ void shell_gyro(float gx, float gy, float gz, float dt)
 void shell_imu(float ax, float ay, float az, float dt)
 {
     bool awake = sh.open >= 0 && apps[sh.open].awake;
-    pip_hold_awake(awake || sh.updating || (ai_present() && lv_screen_active()==sh.pip_scr));
-    if ((!pip_display_on() || pip_dock_idle()) && lv_screen_active() != sh.pip_scr && !awake && !phone_where()) shell_home(); /* asleep: back to his face */
+    bool clock_on_cable = sh.open >= 0 && !strcmp(apps[sh.open].id, "clock") && pip_on_usb();
+    pip_hold_awake(awake || clock_on_cable || sh.updating || (ai_present() && lv_screen_active()==sh.pip_scr));
+    if ((!pip_display_on() || pip_dock_idle()) && lv_screen_active() != sh.pip_scr && !awake && !clock_on_cable && !phone_where()) shell_home(); /* asleep: back to his face */
     pip_shake_ok(sh.open < 0 || !apps[sh.open].imu); /* shaking a die is not shaking him */
     pip_imu(ax, ay, az, dt);
     if (sh.open >= 0 && apps[sh.open].imu) apps[sh.open].imu(ax, ay, az, dt);

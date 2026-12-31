@@ -10,6 +10,7 @@
                 pool <great> <good> <meh> | set <knob> <v> | feat <f> <0|1> | eco <0|1> | bat [clear] | demo <s> [i ...] | hist | names | tune
                 open <app> | home | btn <0|1> | meet | feed | play | sleep | wake | rare [mood] | game <0 won|1 lost|2 record> */
 #include "board.h"
+#include "ai.h"
 #include "gift.h"
 #include "esp_pm.h"
 #include "driver/usb_serial_jtag.h"
@@ -300,6 +301,7 @@ static void command(char *line)
     else if (!strcmp(c, "privacy") && n > 1) phone_set_privacy((int)a1), settings_save();
     else if (!strcmp(c, "glance")) { if (n > 1) phone_set_glance((int)a1), settings_save(); printf("glance=%d\n", phone_glance_mode()); }
     else if (!strcmp(c, "vol")) { if (n > 1) voice_set_volume(a1 / 100.0f); printf("vol=%d mute=%d\n", (int)lroundf(voice_level() * 100), voice_muted()); }
+    else if (!strcmp(c, "listen")) { if (n > 1) wake_set_enabled(a1 != 0); printf("listen=%d\n", wake_enabled ? 1 : 0); }
     else if (!strcmp(c, "mute")) { if (n > 1) voice_set_muted(a1 != 0); printf("vol=%d mute=%d\n", (int)lroundf(voice_level() * 100), voice_muted()); }
     else if (!strcmp(c, "theme") && n > 1) shell_set_theme((int)a1);                   /* kept by main.c theme_keep */
     else if (!strcmp(c, "demo")) {

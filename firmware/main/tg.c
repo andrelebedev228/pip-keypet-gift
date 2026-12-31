@@ -1,5 +1,6 @@
-/* The one-way postman: messages from the owner's Telegram bot appear on Pip, and voice notes are decoded and played.
-   The device never writes back. WiFi is on only while a poll or a download runs; the AI module owns the radio lock. */
+/* The postman: messages from the owner's Telegram bot appear on Pip, voice notes are decoded and played, photos go to
+   the gallery. For commands (/help, /status, /list, ...) Pip answers in the chat. WiFi is on only while a poll, a
+   download or a reply runs; the AI module owns the radio lock. */
 #include "board.h"
 #include "gallery.h"
 #include "cJSON.h"
@@ -7,6 +8,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_jpeg_dec.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -95,12 +97,16 @@ static bool http_get(const char *url, int hint, uint8_t **out, int *len, char *e
 {
     *out = NULL, *len = 0;
     esp_http_client_config_t hc = {.url = url, .method = HTTP_METHOD_GET, .timeout_ms = 20000,
-                                   .crt_bundle_attach = esp_crt_bundle_attach, .buffer_size = 2048};
+                                   .crt_bundle_attach = esp_crt_bundle_attach, .buffer_size = 2048, .buffer_size_tx = 2048};
     esp_http_client_handle_t h = esp_http_client_init(&hc);
     if (!h) {
         snprintf(err, errn, "HTTPS не открылся");
         return false;
     }
+    /* Yandex API Gateway does not answer a bare GET from the ESP client without these */
+    esp_http_client_set_header(h, "User-Agent", "Pip-KeyPet/1.0");
+    esp_http_client_set_header(h, "Accept-Encoding", "identity");
+    esp_http_client_set_header(h, "Connection", "close");
     if (esp_http_client_open(h, 0) != ESP_OK) {
         esp_http_client_cleanup(h);
         snprintf(err, errn, "нет связи");
@@ -146,6 +152,47 @@ static bool http_get(const char *url, int hint, uint8_t **out, int *len, char *e
     buf[n] = 0;
     *out = buf, *len = n;
     return true;
+}
+
+static void tg_url_encode(const char *s, char *out, size_t n)
+{
+    size_t k = 0;
+    for (; *s && k + 4 < n; s++) {
+        unsigned char c = (unsigned char)*s;
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~')
+            out[k++] = (char)c;
+        else k += (size_t)snprintf(out + k, n - k, "%%%02X", c);
+    }
+    out[k] = 0;
+}
+
+/* long strings for an outgoing message live in PSRAM: the tg task stack is small */
+static char tg_enc[1800] EXT_RAM_BSS_ATTR;
+static char tg_url[2400] EXT_RAM_BSS_ATTR;
+
+/* Answer a command in the chat: connects WiFi for the message and lets it go right after. */
+static bool tg_send(const tg_cfg_t *c, const char *text)
+{
+    if (!c->chat[0] || !c->enabled) return false;
+    char err[96] = "";
+    tg_url_encode(text, tg_enc, sizeof tg_enc);
+    if (tg_relay(c->api)) snprintf(tg_url, sizeof tg_url, "%s?op=sendMessage&token=%s&chat_id=%s&text=%s", c->api, c->token, c->chat, tg_enc);
+    else snprintf(tg_url, sizeof tg_url, "%s/bot%s/sendMessage?chat_id=%s&text=%s", c->api, c->token, c->chat, tg_enc);
+    ai_net_lock();
+    if (!ai_net_on(err, sizeof err)) {
+        ai_net_unlock();
+        ESP_LOGW(TAG, "reply: %s", err);
+        return false;
+    }
+    ai_clock_ensure();
+    uint8_t *resp = NULL;
+    int len = 0;
+    bool ok = http_get(tg_url, 4096, &resp, &len, err, sizeof err);
+    free(resp);
+    ai_net_off();
+    ai_net_unlock();
+    if (!ok) ESP_LOGW(TAG, "reply: %s", err);
+    return ok;
 }
 
 static void note(const char *title, const char *text, bool hug)
@@ -393,27 +440,33 @@ static int download_photo(const tg_cfg_t *c, const char *file_id)
 }
 
 /* Commands from Telegram manage the gallery. The device never answers there; it shows the result on screen. */
-static bool gallery_command(const char *t)
+static bool gallery_command(const tg_cfg_t *c, const char *t)
 {
     if (t[0] == '/' || !strncmp(t, "список", 6) || !strncmp(t, "удали", 5) || !strncmp(t, "очист", 5) ||
         !strncmp(t, "покажи", 6) || !strncmp(t, "помощь", 6)) {
         int n = gallery_count();
+        const char *reply = NULL;
+        char s[96];
         if (!strcmp(t, "/list") || !strncmp(t, "список", 6)) {
-            char s[64];
             snprintf(s, sizeof s, "В галерее %d фото", n);
             note("Галерея", s, false);
+            reply = s;
         } else if (!strcmp(t, "/clear") || !strncmp(t, "очист", 5)) {
             gallery_clear();
             note("Галерея", "Очищена", false);
+            reply = "Галерея очищена";
         } else if (!strncmp(t, "удали", 5) || !strncmp(t, "/del", 4)) {
             const char *p = strchr(t, ' ');
             int k = p ? atoi(p + 1) : 0;
             if (k >= 1 && k <= n) {
                 gallery_remove(k - 1);
-                char s[64];
                 snprintf(s, sizeof s, "Удалено фото %d", k);
                 note("Галерея", s, false);
-            } else note("Галерея", "Нет такого фото", false);
+                reply = s;
+            } else {
+                note("Галерея", "Нет такого фото", false);
+                reply = "Нет такого фото";
+            }
         } else if (!strncmp(t, "покажи", 6) || !strncmp(t, "/show", 5)) {
             const char *p = strchr(t, ' ');
             int k = p ? atoi(p + 1) : 0;
@@ -422,13 +475,38 @@ static bool gallery_command(const char *t)
                 gallery_want(k - 1);
                 shell_open("photos");
                 ui_unlock();
-            } else note("Галерея", "Нет такого фото", false);
+                snprintf(s, sizeof s, "Открываю фото %d", k);
+                reply = s;
+            } else {
+                note("Галерея", "Нет такого фото", false);
+                reply = "Нет такого фото";
+            }
         } else {
             note("Галерея", "/list /del N /clear /show N", false);
+            reply = "/list — сколько фото\n/show N — открыть фото N\n/del N — удалить фото N\n/clear — удалить все\n/status — как Пип\n/help — эта справка";
         }
+        if (reply) tg_send(c, reply);
         return true;
     }
     return false;
+}
+
+static bool status_command(const tg_cfg_t *c, const char *t)
+{
+    if (strcmp(t, "/status") && strcmp(t, "статус") && strcmp(t, "/help") && strcmp(t, "помощь") && strcmp(t, "/start")) return false;
+    char s[420];
+    if (!strcmp(t, "/help") || !strcmp(t, "помощь") || !strcmp(t, "/start")) {
+        snprintf(s, sizeof s, "Пип на связи. Команды:\n/list — сколько фото\n/show N — открыть фото N\n/del N — удалить фото N\n/clear — очистить галерею\n/status — заряд и настроение\nМожно прислать текст, голосовое или фото.");
+    } else {
+        pip_info_t in;
+        ui_lock();
+        pip_get_info(&in);
+        ui_unlock();
+        snprintf(s, sizeof s, "Заряд: %s · настроение: %s %s", shell_battery_text(), in.mood, in.asleep ? "· спит" : "");
+    }
+    note("Пип", s, false);
+    tg_send(c, s);
+    return true;
 }
 
 static bool is_hug(const char *s)
@@ -455,7 +533,11 @@ static void tg_poll(void)
     else snprintf(url, sizeof url, "%s/bot%s/getUpdates?offset=%lu&limit=5&timeout=0", c.api, c.token, (unsigned long)off);
     uint8_t *json = NULL;
     int len = 0;
-    bool ok = http_get(url, 32768, &json, &len, err, sizeof err);
+    bool ok = false;
+    for (int attempt = 0; attempt < 2 && !ok; attempt++) { /* a fresh TLS connection is worth a second try */
+        if (attempt) vTaskDelay(pdMS_TO_TICKS(400));
+        ok = http_get(url, 32768, &json, &len, err, sizeof err);
+    }
     ai_net_off();
     ai_net_unlock();
     if (!ok) {
@@ -506,7 +588,7 @@ static void tg_poll(void)
         } else if (text && *text) {
             char t[400];
             snprintf(t, sizeof t, "%s", text);
-            if (!gallery_command(t)) note("Сообщение", t, is_hug(t));
+            if (!status_command(&c, t) && !gallery_command(&c, t)) note("Сообщение", t, is_hug(t));
             processed++;
         }
     }
@@ -629,7 +711,9 @@ static void tg_task(void *arg)
         }
         tg_poll();
         weather_check(false); /* after the poll the clock is set: the morning line can be built now */
-        int wait = 240; /* every four minutes, as asked */
+        bool chg = false;
+        shell_battery_level(&chg);
+        int wait = chg ? 120 : 600; /* on the cable every 2 min, on the battery every 10 min */
         for (int i = 0; i < wait && !force_poll; i++) vTaskDelay(pdMS_TO_TICKS(1000));
         force_poll = false;
     }
@@ -637,7 +721,7 @@ static void tg_task(void *arg)
 
 void tg_start(void)
 {
-    xTaskCreate(tg_task, "tg", 6144, NULL, 3, NULL); /* NVS/gallery flash from an internal stack */
+    xTaskCreate(tg_task, "tg", 12288, NULL, 3, NULL); /* NVS/gallery flash from an internal stack; TLS needs room */
 }
 
 void tg_command(int n, char **arg)

@@ -248,6 +248,7 @@ static bool sensitive(const char *app, const char *title, const char *text)
 
 /* the sender and the line under it, as a glance may show them */
 static const char *glance_title(const note_t *n) { return privacy == PHONE_PRIV_OPEN && !n->secret ? n->title : "новое уведомление"; }
+static const char *glance_line(const note_t *n) { return privacy == PHONE_PRIV_OPEN && !n->secret ? (n->text[0] ? n->text : n->title) : "новое уведомление"; }
 
 /* ================= incoming call ================= */
 
@@ -462,8 +463,7 @@ static void nt_build(void)
     if (ph.link != PHONE_ON) { offline(scr, ICON_BELL, "уведомления"); return; }
     int di = nt.detail ? note_find(nt.detail_uid) : -1;
     if (di >= 0) {
-        note_t *n = &ph.notes[di];
-        n->unread = false;
+        note_t *n = &ph.notes[di]; /* stays unread (and at the bottom of Pip's face) until "прочитано" */
         char t[64];
         snprintf(t, sizeof t, "%s // %02d:%02d", n->app, n->hour, n->min);
         th_header(scr, t, 40);
@@ -1027,9 +1027,9 @@ static void glance_tick(lv_timer_t *t)
             snprintf(gl.top_s, sizeof gl.top_s, "%s", top);
             lv_label_set_text(gl.top, gl.top_s);
         }
-        const char *text = n ? glance_title(n) : "";
+        const char *text = n ? glance_line(n) : "";
         if (strcmp(gl.bottom_s, text)) {
-            snprintf(gl.bottom_s, sizeof gl.bottom_s, "%s", text);
+            snprintf(gl.bottom_s, sizeof gl.bottom_s, "%.*s", (int)sizeof gl.bottom_s - 1, text);
             lv_label_set_text(gl.bottom, gl.bottom_s);
         }
     }

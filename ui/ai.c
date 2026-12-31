@@ -1,4 +1,9 @@
 #include "ai.h"
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#else
+#define EXT_RAM_BSS_ATTR
+#endif
 #include "pip.h"
 #include "theme.h"
 #include "voice.h"
@@ -13,7 +18,7 @@ static struct {
     uint32_t since, delay;
     char text[1024], page[512];
     size_t pos, used;
-} a;
+} a EXT_RAM_BSS_ATTR;
 
 bool ai_present(void) { return a.state != IDLE; }
 bool ai_listening(void) { return a.state == LISTEN; }

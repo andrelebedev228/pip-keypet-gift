@@ -228,6 +228,8 @@ _, st = run("0.01:H0 0.2:Y " + flick0 + " 1.2:d330,196 1.3:m250,196 1.4:m160,196
 ok &= check("carousel style still works: flick, tap -> care", st["screen"] == "care", st)
 _, st = run(flick + " 1.2:d233,233 1.25:u 2:d233,150 2.05:m233,220 2.1:m233,300 2.15:u", 2.8)
 ok &= check("swipe down in an app -> menu", st["screen"] == "menu", st)
+_, st = run("0.2:oclock 0.5:d233,233 0.55:u", 1.2)
+ok &= check("clock: a tap changes the face and stays in the clock", st["screen"] == "clock", st)
 _, st = run("0.2:P 0.7:P", 1.2)
 ok &= check("top button: Pip -> menu -> the app in the middle", st["screen"] == "clock", st)
 _, st = run("0.2:oqr 0.6:B 1.2:B", 1.8)

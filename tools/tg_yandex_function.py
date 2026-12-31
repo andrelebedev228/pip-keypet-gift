@@ -7,6 +7,7 @@ api.telegram.org from Yandex Cloud and returns the answer. No dependencies beyon
 Protocol (from firmware/main/tg.c when the base URL is a functions.yandexcloud.net address):
   GET <function-url>?op=getUpdates&token=<bot token>&offset=...&limit=5&timeout=0
   GET <function-url>?op=getFile&token=<bot token>&file_id=...
+  GET <function-url>?op=sendMessage&token=<bot token>&chat_id=...&text=...
   GET <function-url>?op=file&token=<bot token>&path=photos/file_0.jpg
 
 Entry point for Yandex Cloud Functions: handler(event, context).
@@ -48,6 +49,9 @@ def handler(event, context):
             token,
             urllib.parse.urlencode({"file_id": qs.get("file_id", "")}),
         )
+    elif op == "sendMessage":
+        params = {"chat_id": qs.get("chat_id", ""), "text": qs.get("text", "")}
+        url = "%s/bot%s/sendMessage?%s" % (UPSTREAM, token, urllib.parse.urlencode(params))
     elif op == "file":
         path = qs.get("path", "")
         if not path or ".." in path or path.startswith("/"):

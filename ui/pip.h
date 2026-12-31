@@ -43,6 +43,7 @@ void pip_power(int seconds);             /* fall asleep (screen off, no drawing)
 int pip_power_after(void);
 void pip_hold_awake(bool on);              /* an app that is there to be looked at keeps him awake */
 bool pip_dock_idle(void);
+bool pip_on_usb(void);                    /* the USB cable is plugged in */
 void pip_dock(bool usb, int local_hour); /* -1 until synchronized */
 int pip_display_level(void);               /* the panel: 0 off, 20 dimmed (about to sleep), 100 */
 void pip_eco(bool on);                     /* energy saving: fewer frames, the eyes ignore the tilt, no listening for breath or bangs */

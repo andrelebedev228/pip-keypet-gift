@@ -378,6 +378,7 @@ static void light_up(void)
 }
 
 bool pip_dock_idle(void) { return pw.usb && pw.idle >= 30 && !pw.hold; }
+bool pip_on_usb(void) { return pw.usb; }
 
 void pip_dock(bool usb, int hour)
 {
@@ -618,11 +619,12 @@ static void power(float dt)
         pw.idle = 0;
     }
     pw.idle += dt;
-    if (pw.hold) pw.idle = 0;
     if (pw.usb && !s.dark) {
+        /* on the cable an awake app (clock) stays on, only the brightness drops after a while */
         pw.dim = pw.idle >= 10;
         return;
     }
+    if (pw.hold) pw.idle = 0;
     if (s.dark || pw.after <= 0) { pw.dim = false; return; }
     pw.dim = pw.idle > pw.after - fminf(DIM_BEFORE_S, pw.after * 0.5f);
     if (pw.idle > pw.after) {

@@ -98,6 +98,28 @@ static void privacy_load(void)
     phone_on_privacy(privacy_save);
 }
 
+/* the clock face chosen by tapping the clock (0..5), kept in NVS */
+static volatile int ckstyle_pending = -1;
+static void ckstyle_save(int s) { ckstyle_pending = s; }
+static void ckstyle_store(int s)
+{
+    nvs_handle_t h;
+    if (nvs_open("keypet", NVS_READWRITE, &h) != ESP_OK) return;
+    if (nvs_set_u8(h, "ck_style", (uint8_t)s) == ESP_OK) nvs_commit(h);
+    nvs_close(h);
+}
+static void ckstyle_load(void)
+{
+    nvs_handle_t h;
+    uint8_t v = 255;
+    if (nvs_open("keypet", NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u8(h, "ck_style", &v);
+        nvs_close(h);
+    }
+    if (v <= 5) clock_set_style(v);
+    clock_on_style(ckstyle_save);
+}
+
 /* sound: the stored level and the silent mode, kept in NVS when the UI changes them */
 static volatile int vol_pending = -1, mute_pending = -1;
 static void audio_save(float level, bool muted)
@@ -490,6 +512,7 @@ static void sensors_task(void *arg)
         int gm = glance_pending;
         if (gm >= 0) glance_pending = -1, glance_store(gm);
         if (vol_pending >= 0) { int vp = vol_pending, mp = mute_pending; vol_pending = mute_pending = -1; audio_store(vp, mp); }
+        if (ckstyle_pending >= 0) { int cs = ckstyle_pending; ckstyle_pending = -1; ckstyle_store(cs); }
         /* the bottom key is GPIO 0; the top one reaches us as the AXP2101's short-press interrupt
            (a long press is the PMU's own power off) */
         if (boot_prev && !boot) shell_button(PIP_BTN_BOOT);
@@ -957,6 +980,7 @@ void app_main(void)
     theme_load(); /* before the UI is built in it */
     privacy_load();
     glance_load();
+    ckstyle_load();
     settings_load();
     wake_init();
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_REFR_START, NULL);

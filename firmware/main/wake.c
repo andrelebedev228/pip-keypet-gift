@@ -63,6 +63,11 @@ void wake_power(bool usb)
     save_samples=save_switch=false;
 }
 
+void wake_set_enabled(bool on)
+{
+    if (wake_enabled != on) wake_enabled = on, save_switch = true;
+}
+
 void wake_action(int mode)
 {
     epoch++;

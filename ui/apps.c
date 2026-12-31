@@ -42,9 +42,10 @@ static struct tm local_now(void)
 static const char *const WD[] = {"вс", "пн", "вт", "ср", "чт", "пт", "сб"};
 static const char *const MON[] = {"янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"};
 
-/* ================= clock: one face per theme ================= */
+/* ================= clock: six faces, a tap cycles them ================= */
 
 #define MCOLS 25 /* HH:MM = 5+1+5+1+1+1+5+1+5 */
+enum { CK_MINIMAL, CK_VERTICAL, CK_DOTS, CK_BLOCKS, CK_DIAL, CK_BIG, CK_STYLES };
 
 /* a word for how he is, for the clock and the care screen */
 static const char *pip_word(const pip_info_t *in)
@@ -58,13 +59,20 @@ static const char *pip_word(const pip_info_t *in)
 }
 
 static struct {
-    lv_obj_t *cells[MCOLS * 7], *ring[60], *date, *info, *window, *hands[3], *arcs[3], *comp[2];
+    lv_obj_t *cells[MCOLS * 7], *ring[60], *date, *info, *info2, *window, *hands[3], *arcs[3], *comp[2];
     lv_obj_t *grid, *rows[3]; /* the terminal face: one object for all the cells, three data rows */
+    lv_obj_t *secbar, *secbar_fill; /* minimal */
     th_cell_t tc[MCOLS * 7 + 60];
-    int nd;
+    int nd, design;
+    lv_obj_t *scr;
     lv_point_precise_t pts[3][2], ticks[60][2];
     lv_timer_t *timer;
 } ck EXT_RAM_BSS_ATTR;
+
+static int ck_style = -1; /* -1: the theme's own face; 0..CK_STYLES-1: chosen by a tap */
+static void (*ck_style_cb)(int);
+void clock_on_style(void (*cb)(int)) { ck_style_cb = cb; }
+void clock_set_style(int s) { if (s >= 0 && s < CK_STYLES) ck_style = s; }
 
 static void matrix_set(int hh, int mm)
 {
@@ -84,24 +92,41 @@ static void clock_tick(lv_timer_t *t)
     struct tm tm = local_now();
     pip_info_t in;
     pip_get_info(&in);
-    if (th->clock == CLOCK_DOTS) matrix_set(tm.tm_hour, tm.tm_min);
-    if (th->clock == CLOCK_DOTS) {
+    int d = ck.design;
+    if (d == CK_MINIMAL) {
+        lv_label_set_text_fmt(ck.info, "%02d:%02d", tm.tm_hour, tm.tm_min);
+        char ds[32];
+        snprintf(ds, sizeof ds, "%s %d %s", WD[tm.tm_wday], tm.tm_mday, MON[tm.tm_mon]);
+        lv_label_set_text(ck.date, th_label(ds));
+        lv_obj_set_width(ck.secbar_fill, 2 + 236 * tm.tm_sec / 60);
+        return;
+    }
+    if (d == CK_VERTICAL) {
+        lv_label_set_text_fmt(ck.info, "%02d", tm.tm_hour);
+        lv_label_set_text_fmt(ck.info2, "%02d", tm.tm_min);
+        char ds[32];
+        snprintf(ds, sizeof ds, "%s %d %s", WD[tm.tm_wday], tm.tm_mday, MON[tm.tm_mon]);
+        lv_label_set_text(ck.date, th_label(ds));
+        return;
+    }
+    if (d == CK_DOTS) {
+        matrix_set(tm.tm_hour, tm.tm_min);
         for (int i = 0; i < 60; i++) recolor(ck.ring[i], i == tm.tm_sec ? th->accent : i < tm.tm_sec ? th->dim : th->faint);
-        char d[32];
-        snprintf(d, sizeof d, "%s %d %s", WD[tm.tm_wday], tm.tm_mday, MON[tm.tm_mon]);
-        lv_label_set_text(ck.date, th_label(d));
-    } else if (th->clock == CLOCK_BLOCKS) {
-        char t[48];
-        snprintf(t, sizeof t, "%02d:%02d", tm.tm_hour, tm.tm_min);
-        th_blocks_show(ck.grid, ck.tc, t, th->text);
+        char ds[32];
+        snprintf(ds, sizeof ds, "%s %d %s", WD[tm.tm_wday], tm.tm_mday, MON[tm.tm_mon]);
+        lv_label_set_text(ck.date, th_label(ds));
+    } else if (d == CK_BLOCKS) {
+        char ts[48];
+        snprintf(ts, sizeof ts, "%02d:%02d", tm.tm_hour, tm.tm_min);
+        th_blocks_show(ck.grid, ck.tc, ts, th->text);
         for (int i = 0; i < 60; i++) th_cell_set(ck.grid, &ck.tc[ck.nd + i], i < tm.tm_sec ? th->text : th->off); /* a cell a second */
-        snprintf(t, sizeof t, "%s  %d %s %d", WD[tm.tm_wday], tm.tm_mday, MON[tm.tm_mon], tm.tm_year + 1900);
-        lv_label_set_text(ck.date, th_label(t));
-        snprintf(t, sizeof t, "%d", in.steps);
-        th_leader(ck.rows[0], "шаги", t, 202);
+        snprintf(ts, sizeof ts, "%s  %d %s %d", WD[tm.tm_wday], tm.tm_mday, MON[tm.tm_mon], tm.tm_year + 1900);
+        lv_label_set_text(ck.date, th_label(ts));
+        snprintf(ts, sizeof ts, "%d", in.steps);
+        th_leader(ck.rows[0], "шаги", ts, 202);
         th_leader(ck.rows[1], "заряд", shell_battery_text(), 202);
         th_leader(ck.rows[2], "пип", th_label(pip_word(&in)), 202);
-    } else if (th->clock == CLOCK_DIAL) {
+    } else if (d == CK_DIAL) {
         float ang[3] = {(tm.tm_hour % 12 + tm.tm_min / 60.0f) * 30, (tm.tm_min + tm.tm_sec / 60.0f) * 6, tm.tm_sec * 6.0f};
         const float len[3] = {112, 168, 186}, tail[3] = {16, 20, 36};
         for (int i = 0; i < 3; i++) {
@@ -111,11 +136,11 @@ static void clock_tick(lv_timer_t *t)
             lv_line_set_points(ck.hands[i], ck.pts[i], 2);
         }
         lv_label_set_text_fmt(ck.window, "%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
-    } else { /* CLOCK_BIG */
+    } else { /* CK_BIG */
         lv_label_set_text_fmt(ck.info, "%02d:%02d", tm.tm_hour, tm.tm_min);
-        char d[24];
-        snprintf(d, sizeof d, "%s %d", WD[tm.tm_wday], tm.tm_mday);
-        lv_label_set_text(ck.date, d);
+        char ds[24];
+        snprintf(ds, sizeof ds, "%s %d", WD[tm.tm_wday], tm.tm_mday);
+        lv_label_set_text(ck.date, ds);
         float v[3] = {in.food, in.fun, in.love};
         for (int i = 0; i < 3; i++) lv_arc_set_value(ck.arcs[i], (int32_t)(v[i] * 100));
         lv_label_set_text_fmt(ck.comp[0], "%d", in.steps);
@@ -149,9 +174,31 @@ static lv_obj_t *ring_arc(lv_obj_t *scr, int size, int width, uint32_t color, in
     return a;
 }
 
-static void clock_open(lv_obj_t *scr)
+static void clock_build(lv_obj_t *scr)
 {
-    if (th->clock == CLOCK_DOTS) {
+    lv_obj_clean(scr);
+    ck.info = ck.info2 = ck.date = ck.window = ck.grid = ck.secbar = ck.secbar_fill = NULL;
+    ck.arcs[0] = ck.arcs[1] = ck.arcs[2] = NULL;
+    ck.design = ck_style >= 0 ? ck_style
+              : th->clock == CLOCK_DOTS ? CK_DOTS : th->clock == CLOCK_BLOCKS ? CK_BLOCKS
+              : th->clock == CLOCK_DIAL ? CK_DIAL : CK_BIG;
+    int d = ck.design;
+    if (d == CK_MINIMAL) {
+        ck.info = th_text(scr, th->digits, th->text, "");
+        lv_obj_align(ck.info, LV_ALIGN_TOP_MID, 0, 118);
+        ck.date = th_text(scr, th->small, th->dim, "");
+        lv_obj_align(ck.date, LV_ALIGN_TOP_MID, 0, 240);
+        ck.secbar = th_box(scr, SCR / 2 - 120, 322, 240, 4, 2, th->faint);
+        ck.secbar_fill = th_box(ck.secbar, 0, 0, 2, 4, 2, th->accent);
+    } else if (d == CK_VERTICAL) {
+        ck.info = th_text(scr, th->digits, th->text, "");
+        lv_obj_align(ck.info, LV_ALIGN_TOP_MID, 0, 62);
+        th_box(scr, SCR / 2 - 70, 210, 140, 3, 1, th->faint);
+        ck.info2 = th_text(scr, th->digits, th->accent, "");
+        lv_obj_align(ck.info2, LV_ALIGN_TOP_MID, 0, 226);
+        ck.date = th_text(scr, th->tiny, th->dim, "");
+        lv_obj_align(ck.date, LV_ALIGN_TOP_MID, 0, 360);
+    } else if (d == CK_DOTS) {
         for (int i = 0; i < 60; i++) {
             float a = i * 6 * 3.14159f / 180;
             ck.ring[i] = dot(scr, (int)(SCR / 2 + sinf(a) * 212), (int)(SCR / 2 - cosf(a) * 212), i % 5 ? 6 : 10, th->faint);
@@ -159,15 +206,14 @@ static void clock_open(lv_obj_t *scr)
         matrix_make(scr, 168, true);
         ck.date = th_text(scr, th->small, th->dim, "");
         lv_obj_align(ck.date, LV_ALIGN_CENTER, 0, 92);
-    } else if (th->clock == CLOCK_BLOCKS) {
+    } else if (d == CK_BLOCKS) {
         th_header(scr, "пип-01 // время", 52);
         ck.date = th_text_at(scr, th->tiny, th->dim, "", -1, 125);
         ck.nd = th_blocks(ck.tc, 97, 163, "00:00", 11, 9);
         th_ring(ck.tc + ck.nd, 60, 214, 8);
         ck.grid = th_cells(scr, ck.tc, ck.nd + 60);
         for (int i = 0; i < 3; i++) ck.rows[i] = th_text_at(scr, th->tiny, th->text, "", 132, 263 + i * 26);
-        th_footer(scr, TH_DOWN " назад", 363);
-    } else if (th->clock == CLOCK_DIAL) {
+    } else if (d == CK_DIAL) {
         for (int i = 0; i < 60; i++) {
             float a = i * 6 * 3.14159f / 180, r0 = i % 5 ? 202 : 186;
             ck.ticks[i][0] = (lv_point_precise_t){SCR / 2 + sinf(a) * r0, SCR / 2 - cosf(a) * r0};
@@ -199,7 +245,7 @@ static void clock_open(lv_obj_t *scr)
             lv_obj_set_style_line_color(ck.hands[i], lv_color_hex(color[i]), 0);
         }
         dot(scr, SCR / 2, SCR / 2, 18, th->accent);
-    } else { /* CLOCK_BIG: date in red, the time, rings for food/fun/love, two little complications */
+    } else { /* CK_BIG: date in red, the time, rings for food/fun/love, two little complications */
         ck.date = th_text(scr, th->body, 0xFF4245, "");
         lv_obj_align(ck.date, LV_ALIGN_TOP_MID, 0, 62);
         ck.info = th_text(scr, th->digits, th->text, "");
@@ -213,11 +259,28 @@ static void clock_open(lv_obj_t *scr)
             lv_obj_center(ck.comp[i]);
         }
     }
+    th_text_at(scr, th->tiny, th_mute(), "тап: дизайн", -1, 404);
     clock_tick(NULL);
+}
+
+static void clock_tap(lv_event_t *e)
+{
+    (void)e;
+    ck_style = (ck.design + 1) % CK_STYLES;
+    if (ck_style_cb) ck_style_cb(ck_style);
+    if (ck.scr) clock_build(ck.scr);
+}
+
+static void clock_open(lv_obj_t *scr)
+{
+    ck.scr = scr;
+    lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(scr, clock_tap, LV_EVENT_CLICKED, NULL);
+    clock_build(scr);
     ck.timer = lv_timer_create(clock_tick, 250, NULL);
 }
 
-static void clock_close(void) { lv_timer_delete(ck.timer); }
+static void clock_close(void) { if (ck.timer) lv_timer_delete(ck.timer), ck.timer = NULL; ck.scr = NULL; }
 
 /* ================= timer: drag the arc to set minutes, it keeps running when you leave ================= */
 
@@ -230,7 +293,7 @@ static struct {
     /* the terminal face: a ring of 60 one-minute cells with a knob, block digits, two buttons */
     lv_obj_t *grid, *head, *sub, *go, *pause, *foot;
     th_cell_t tc[70 + 147 + 60 + 2]; /* "MM" while setting, "MM:SS" while counting, the ring, the knob */
-} tm_ = {.minutes = 5};
+} tm_ EXT_RAM_BSS_ATTR; /* in PSRAM: internal RAM is for WiFi/TLS */
 #define TM_MM 0
 #define TM_MMSS 70
 #define TM_RING (70 + 147)
@@ -372,6 +435,7 @@ static void timer_open_term(lv_obj_t *scr)
 
 static void timer_open(lv_obj_t *scr)
 {
+    if (!tm_.minutes) tm_.minutes = 5;
     if (!tm_.running && !tm_.left_ms) tm_.left_ms = (uint32_t)tm_.minutes * 60000;
     tm_.open = true;
     if (TH_TERMINAL) {
