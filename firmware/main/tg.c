@@ -713,7 +713,7 @@ static void tg_task(void *arg)
         weather_check(false); /* after the poll the clock is set: the morning line can be built now */
         bool chg = false;
         shell_battery_level(&chg);
-        int wait = chg ? 120 : 600; /* on the cable every 2 min, on the battery every 10 min */
+        int wait = chg ? 30 : 300; /* on the cable every 30 s, on the battery every 5 min */
         for (int i = 0; i < wait && !force_poll; i++) vTaskDelay(pdMS_TO_TICKS(1000));
         force_poll = false;
     }
