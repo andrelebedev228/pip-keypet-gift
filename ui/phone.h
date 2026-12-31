@@ -25,7 +25,11 @@ enum {
 /* ---------- host -> UI ---------- */
 void phone_link(int state, uint32_t code);                                     /* PHONE_PAIRING: show the 6-digit code */
 void phone_note(uint32_t uid, const char *app, const char *title, const char *text, int hour, int min, bool quiet); /* quiet: no banner */
+/* a voice message (Telegram): same as phone_note(..., quiet=false), but the note is marked as voice and can be played
+   through the callback given to phone_on_voice(); works without an iPhone link, like phone_note */
+void phone_note_voice(uint32_t uid, const char *app, const char *title, const char *text, int hour, int min);
 void phone_note_gone(uint32_t uid);
+void phone_debug_dump(void); /* the debug link: the notes that are waiting */
 void phone_call(uint32_t uid, const char *name, const char *kind);             /* name NULL: the call is over */
 void phone_track(const char *title, const char *artist, int dur_s, float pos_s, bool playing); /* title NULL: nothing */
 void phone_volume(float v);                                                     /* 0..1 */
@@ -86,6 +90,8 @@ int phone_glance_mode(void);
 void phone_set_glance(int mask);
 void phone_toggle_glance(int bit);
 void phone_on_glance(void (*cb)(int mask));
+/* UI -> host: the user asked to listen to the voice note uid (a tap on the glance card or "слушать" in the note) */
+void phone_on_voice(void (*cb)(uint32_t uid));
 void phone_remote_open(lv_obj_t *scr);
 void phone_remote_close(void);
 bool phone_remote_button(int id);

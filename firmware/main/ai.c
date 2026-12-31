@@ -181,6 +181,7 @@ static bool wifi_on(const ai_cfg_t *c, char *err, size_t errn)
         return false;
     }
     ESP_LOGI(TAG, "WiFi up: %s", c->ssid);
+    esp_wifi_set_ps(WIFI_PS_NONE); /* brief sessions: modem sleep only adds latency spikes to the first TLS request */
     /* Public Yandex DNS: the router's DHCP DNS sometimes takes 20 s for a first lookup, which made HTTPS time out. */
     if (wifi_netif) {
         esp_netif_dns_info_t dns = {0};

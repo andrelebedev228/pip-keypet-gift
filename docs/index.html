@@ -225,10 +225,13 @@ footer{color:var(--dim);font-size:13px;margin-top:32px;padding-top:16px;border-t
         <ul class="cmds">
           <li><code>/list</code><span>сколько фото уже в галерее</span></li>
           <li><code>/show N</code><span>показать фото N на брелоке</span></li>
+          <li><code>/photo N</code><span>прислать фото N в чат (без номера — последнее)</span></li>
           <li><code>/del N</code><span>удалить фото N</span></li>
           <li><code>/clear</code><span>удалить все фото</span></li>
+          <li><code>/status</code><span>заряд и настроение Пипа</span></li>
+          <li><code>/help</code><span>список команд</span></li>
         </ul>
-        <p class="hint">Команды пишутся в чат с тем же ботом. Ответа в Telegram не будет — что вышло, Пип покажет на своём экране.</p>
+        <p class="hint">Команды пишутся в чат с тем же ботом — на них Пип отвечает в чат и показывает ответ крупным текстом под лицом. На каждое прочитанное сообщение он ставит реакцию 👀.</p>
       </div>
 
       <!-- Пип AI -->
@@ -280,13 +283,13 @@ footer{color:var(--dim);font-size:13px;margin-top:32px;padding-top:16px;border-t
       <!-- Подарок -->
       <div class="card">
         <h3>Подарок <span class="tag">Telegram-почтальон и погода</span></h3>
-        <p class="hint">Пип только принимает: напиши боту или пришли голосовое — сообщение появится на брелоке. Ответов он не отправляет. Токен бота берётся у @BotFather; chat ID можно оставить пустым — Пип запомнит первый чат, из которого ему напишут. Почту проверяет раз в 4 минуты.</p>
+        <p class="hint">Напиши боту или пришли голосовое, фото или стикер — сообщение появится на брелоке. Текст показывается под лицом как есть (не в «Уведомлениях»); тап по нему открывает «Стикеры» для ответа. Голосовое приходит уведомлением — тап, чтобы прослушать. На команды Пип отвечает в чат. Токен бота берётся у @BotFather; chat ID можно оставить пустым — Пип запомнит первый чат, из которого ему напишут. Почту проверяет каждые 30 секунд на зарядке и каждые 5 минут на батарее.</p>
         <div class="fields">
           <div><label for="tgToken">Токен бота</label><input type="text" id="tgToken" placeholder="Telegram bot token" maxlength="90" autocomplete="off"></div>
           <div><label for="tgChat">Chat ID (можно пусто)</label><input type="text" id="tgChat" placeholder="chat ID" maxlength="24" autocomplete="off"></div>
         </div>
         <div class="row"><button id="tgTest">Проверить почту</button></div>
-        <p class="hint">Погода приходит утром, если указать город или координаты.</p>
+        <p class="hint">Прогноз приходит утром (около 7:00, после пробуждения) под лицо, если указать город или координаты; координаты по городу находятся сами.</p>
         <div class="fields three">
           <div><label for="wxCity">Город</label><input type="text" id="wxCity" placeholder="Москва" maxlength="38" autocomplete="off"></div>
           <div><label for="wxLat">Широта</label><input type="text" id="wxLat" placeholder="55.75" maxlength="12" autocomplete="off"></div>

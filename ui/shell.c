@@ -756,6 +756,8 @@ void shell_time(int64_t unix_s, int tz_min)
     sh.now = unix_s;
     sh.tz = tz_min;
     pip_time(unix_s, tz_min);
+    /* he has fallen asleep (the night schedule or the night on the charger): the clock closes, his face with the z's comes back */
+    if (pip_sleeping() && sh.open >= 0 && apps[sh.open].id && !strcmp(apps[sh.open].id, "clock")) shell_home();
 }
 
 void shell_button_up(int id)

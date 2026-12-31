@@ -8,6 +8,7 @@ void pip_set_cat(bool on) { cat_enabled=on; }
 #include "imu.h"
 #include "mic.h"
 #include "theme.h"
+#include "tgview.h"
 #include <stdio.h>
 #include "doodle.h"
 #include "pet.h"
@@ -197,7 +198,14 @@ static struct {
     float fx, fy, path, frame_ms;
     uint32_t last_tick, press_tick, last_draw, last_seen_ms;
     bool eco;
+    /* the day's schedule: day, dozing off (22:30-23:00), asleep (23:00-07:00) */
+    int sched;
+    bool sched_init;   /* the first synchronized look at the clock has been taken */
+    bool doze_yawned;  /* yawned once at the start of dozing off */
 } s = {.bat_pct = -1, .intro = -1, .last_bang = -10}; /* the battery is unknown until the power chip says */
+
+enum { SCHED_DAY, SCHED_DOZE, SCHED_SLEEP };
+static bool dock_sleep; /* the night on the charger: asleep, drawn at a whisper */
 
 static float frand(float a, float b) { return a + (b - a) * (float)lv_rand(0, 10000) / 10000.0f; }
 static void blink(void) { s.blink_t = 0; }
@@ -240,7 +248,6 @@ void pip_eco(bool on) { s.eco = on; }
 bool pip_eco_on(void) { return s.eco; }
 /* The face is the battery after the panel. Full rate only while something is happening; otherwise 30 fps (20 in eco).
    The same idea as the tick timer below, but honest about what is on screen: a reaction or a touch is worth 60 fps. */
-static bool dock_sleep;
 static uint32_t frame_gap(void)
 {
     if (dock_sleep) return 125;
@@ -289,15 +296,50 @@ void pip_set_mood(int mood)
 
 void pip_auto(bool on) { s.auto_mood = on; }
 
+static void wake_gently(void);
+
+/* 07:00-22:30 day, 22:30-23:00 dozing off, 23:00-07:00 asleep */
+static int sched_at(int64_t local_s)
+{
+    int64_t d = ((local_s % 86400) + 86400) % 86400;
+    if (d < 7 * 3600) return SCHED_SLEEP;
+    if (d < 22 * 3600 + 1800) return SCHED_DAY;
+    if (d < 23 * 3600) return SCHED_DOZE;
+    return SCHED_SLEEP;
+}
+
+bool pip_sleeping(void) { return s.pet.asleep || dock_sleep; }
+
 void pip_time(int64_t now, int tz_min)
 {
     s.tz = tz_min;
-    if (s.pet.version != PET_VERSION) pet_init(&s.pet, now, tz_min, lv_rand(1, 0x7FFFFFFF));
+    if (s.pet.version != PET_VERSION) {
+        pet_init(&s.pet, now, tz_min, lv_rand(1, 0x7FFFFFFF));
+        s.sched = SCHED_DAY, s.sched_init = false, s.doze_yawned = false;
+    }
     if (FEAT(PIP_F_TIME)) pet_update(&s.pet, now, tz_min);
     else s.pet.last = now; /* time stands still for him: nothing drops while filming */
     bool bat = FEAT(PIP_F_BATTERY), charging = bat && s.bat_charging; /* what the mood tree reads of the battery */
     if (charging && !s.pet.charging) s.pet.charge_since = s.pet.last;
     s.pet.charging = charging, s.pet.bat = (int8_t)(bat ? s.bat_pct : -1);
+    /* The night schedule, on a real clock only. He goes to bed at 23:00 and wakes at 07:00 when the schedule's
+       state changes, never on every call: woken by hand at night he stays up until the pet's own rules put him down. */
+    if (now >= 1735689600LL) {
+        int sc = sched_at(now + (int64_t)tz_min * 60);
+        bool face_down = s.imu.face_down && FEAT(PIP_F_FACEDOWN);
+        if (!s.sched_init) { /* first real time: catch up with where the night is right now */
+            s.sched_init = true, s.sched = sc;
+            if (sc == SCHED_SLEEP && !s.pet.asleep) pet_event(&s.pet, PET_SLEEP); /* turned on at night */
+            else if (sc == SCHED_DAY && s.pet.asleep && !face_down) wake_gently(); /* turned on in the morning: not stuck in bed */
+        } else if (sc != s.sched) {
+            if (sc == SCHED_SLEEP && !s.pet.asleep) pet_event(&s.pet, PET_SLEEP); /* 23:00 */
+            else if (s.sched == SCHED_SLEEP && sc == SCHED_DAY && s.pet.asleep && !face_down) wake_gently(); /* 07:00 */
+            s.sched = sc;
+        }
+        if (sc == SCHED_DOZE) {
+            if (!s.doze_yawned) s.doze_yawned = true, say(VOICE_YAWN); /* once, at 22:30 */
+        } else s.doze_yawned = false;
+    }
     if (s.auto_mood) s.mood = pet_settle(&s.pet, tz_min);
 }
 
@@ -375,6 +417,17 @@ static void light_up(void)
     s.dark = false;
     s.last_seen_ms = lv_tick_get(); /* just woke: a few seconds of full frame rate */
     s.dark_in = s.imu.face_down && FEAT(PIP_F_FACEDOWN) ? DARK_AGAIN_S : 0;
+}
+
+/* Morning: out of the night's sleep without annoyance (not PET_WAKE: it adds annoy and can come back indignant) */
+static void wake_gently(void)
+{
+    s.pet.asleep = s.pet.bedded = false;
+    s.pet.up_until = s.pet.last + 600;
+    s.pet.woke_at = s.pet.last;
+    s.pet.after_mood = -1;
+    light_up();
+    react(PIP_SLEEPY, 3.0f, "утро"); /* softly sleepy, says a yawn through the mood's own voice */
 }
 
 bool pip_dock_idle(void) { return pw.usb && pw.idle >= 30 && !pw.hold; }
@@ -633,6 +686,38 @@ static void power(float dt)
     }
 }
 
+/* ---------- sleeping "z"s: a few letters drifting up and to the right of his head ---------- */
+#define N_ZZZ 3
+static struct {
+    lv_obj_t *o;
+    float x, y, vx, vy, life, phase; /* start, velocity px/s, loop length s, offset in the loop */
+} zzz[N_ZZZ];
+static float zzz_acc;
+
+static void zzz_tick(float dt)
+{
+    bool show = pip_sleeping() && pip_display_level() != 0 && lv_obj_get_screen(s.canvas) == lv_screen_active();
+    if (!show) { /* not asleep, screen off, or an app is open: nothing to draw */
+        for (int i = 0; i < N_ZZZ; i++)
+            if (zzz[i].o) lv_obj_add_flag(zzz[i].o, LV_OBJ_FLAG_HIDDEN);
+        zzz_acc = 0;
+        return;
+    }
+    if ((zzz_acc += dt) < 0.08f) return; /* about 12 fps is plenty for a slow drift */
+    zzz_acc = 0;
+    for (int i = 0; i < N_ZZZ; i++) {
+        lv_obj_t *o = zzz[i].o;
+        if (!o) continue;
+        float age = fmodf(s.t + zzz[i].phase, zzz[i].life), u = age / zzz[i].life;
+        float opa = fminf(1, u / 0.15f) * fminf(1, (1 - u) / 0.5f); /* swell in, hang, dissolve */
+        if (opa < 0.02f) { lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); continue; }
+        lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_pos(o, (int32_t)(zzz[i].x + zzz[i].vx * age + sinf(s.t * 1.1f + i * 2.1f) * 5),
+                       (int32_t)(zzz[i].y + zzz[i].vy * age));
+        lv_obj_set_style_opa(o, (lv_opa_t)(opa * 255), 0);
+    }
+}
+
 static void update(float dt)
 {
     power(dt);
@@ -685,7 +770,14 @@ static void update(float dt)
             react(r, 3.0f, said[r]);
         }
     }
-    int mood = dock_sleep ? PIP_ASLEEP : s.react_mood >= 0 ? s.react_mood : s.mood;
+    /* at night the schedule's sleep wins over a mood picked by hand; a reaction still speaks first */
+    bool sched_sleep = s.sched == SCHED_SLEEP;
+    int mood = dock_sleep ? PIP_ASLEEP
+             : s.react_mood >= 0 ? s.react_mood
+             : (sched_sleep && s.pet.asleep) ? PIP_ASLEEP : s.mood;
+    /* 22:30-23:00: dozing off, unless he is already asleep, a reaction is on, or the waking-up intro is playing */
+    bool dozing = s.sched == SCHED_DOZE && !s.pet.asleep && !dock_sleep && s.react_mood < 0 && s.intro < 0 && !ai_present();
+    if (dozing) mood = PIP_SLEEPY;
     if (ai_present()) mood=ai_expression();
     if (mood != s.shown) {
         /* his own mood swings get a comment now and then, not every time */
@@ -695,6 +787,21 @@ static void update(float dt)
         s.squash.v -= 3.0f; /* anticipation: squash first, the spring overshoots into a stretch */
     }
     const mood_def_t *m = &moods[mood];
+    /* falling asleep: the sleepy face, the lids coming down and the eyes narrowing as the clock nears 23:00.
+       Fully shut only at 23:00, when PET_SLEEP turns him into PIP_ASLEEP. */
+    static mood_def_t doze;
+    if (dozing) {
+        int64_t local_s = s.pet.last + (int64_t)s.tz * 60;
+        float day_s = (float)(((local_s % 86400) + 86400) % 86400);
+        float k = fmaxf(0, fminf(1, (day_s - (22 * 3600 + 1800)) / 1800.0f));
+        k = k * k * (3 - 2 * k); /* eases in and out over the half hour */
+        doze = moods[PIP_SLEEPY];
+        doze.closed = 0.92f * k;       /* 0 open .. 0.92 by 23:00: a narrow slit, never fully shut on its own */
+        doze.s.lid = 0.5f + 0.46f * k; /* the lids slide down over what is left of the eyes */
+        doze.slow = 0.5f + 0.3f * k;   /* and the face gets sleepier */
+        doze.gy = 0.45f + 0.2f * k;
+        m = &doze;
+    }
     /* waking up after power-on: out of black, sleepy and lopsided, a shake, then off he goes */
     static mood_def_t wake;
     if (s.intro >= 0) {
@@ -872,6 +979,7 @@ static void update(float dt)
         e->y=127+(e->y-233)*.37f;
         e->w*=.6f; e->h*=.6f; e->depth*=.6f;
     }
+    zzz_tick(dt);
 }
 
 /* LVGL redraws where an eye or a cheek was and is, a box each: boxes far apart stay apart, so the black between
@@ -1139,8 +1247,26 @@ void pip_create(lv_obj_t *parent)
     lv_obj_add_event_cb(s.canvas, touch_cb, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(s.canvas, touch_cb, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(s.canvas, touch_cb, LV_EVENT_PRESS_LOST, NULL);
+    /* the night's "z"s over the face: a slow drift up and to the right, never taking a touch */
+    static const struct { const lv_font_t *font; float x, y, vx, vy, life, phase; uint32_t color; } zd[N_ZZZ] = {
+        {&lv_font_montserrat_48, 298, 190, 11, -26, 3.4f, 0.0f, 0xFFFFFF},
+        {&lv_font_montserrat_24, 336, 172, 8, -21, 2.8f, 1.1f, 0xD0D0D0},
+        {&lv_font_montserrat_48, 318, 142, 12, -27, 3.0f, 2.0f, 0xB8B8B8},
+    };
+    for (int i = 0; i < N_ZZZ; i++) {
+        lv_obj_t *l = lv_label_create(parent);
+        lv_obj_set_style_text_font(l, zd[i].font, 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(zd[i].color), 0);
+        lv_label_set_text(l, i == 1 ? "z" : "Z");
+        lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
+        zzz[i].o = l;
+        zzz[i].x = zd[i].x, zzz[i].y = zd[i].y, zzz[i].vx = zd[i].vx, zzz[i].vy = zd[i].vy;
+        zzz[i].life = zd[i].life, zzz[i].phase = zd[i].phase;
+    }
     ai_attach(parent);
     phone_glance_attach(parent); /* the phone's track or an unread note under the face */
+    tgview_attach(parent);       /* the Telegram text under the face, over the glance pill */
     dev_create(parent); /* over the canvas */
 
     s.face.color = 0xFFFF;

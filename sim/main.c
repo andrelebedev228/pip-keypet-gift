@@ -12,7 +12,9 @@
                  n<name>        pin a mood by name, e.g. nrage (A turns the automatic mood back on)
                  T<hours>       jump the wall clock (the run starts at 2026-10-10 12:00 UTC)
                  F / G          feed / play
-                 o<app>         open an app (clock, care, qr, timer, torch, ball, notify, music, camera)
+                 o<app>         open an app (clock, care, qr, timer, torch, ball, notify, music, camera, stickers)
+                 t<text>        a Telegram message through tgview_show: big text under Pip's face ("_" stands for a space),
+                                e.g. tПривет_мир; tap it to open the stickers (status: tgtext=1 while it is shown)
                  P / B          top (PWR) / bottom (BOOT) side button; B<s> holds the bottom one s seconds
                  Y              next menu style (honeycomb, carousel, list)
                  H<n>           theme: 0 Тишина, 1 Приборка, 2 Apple, 3 Диагностика
@@ -33,6 +35,7 @@
 #include "pet.h"
 #include "pip.h"
 #include "shell.h"
+#include "tgview.h"
 #include "theme.h"
 #include "voice.h"
 #include <math.h>
@@ -51,6 +54,8 @@ static float gyro[3]; /* deg/s, held until changed */
 static float boot_hold; /* s until the held bottom key is let go */
 static bool shaking, walking;
 static float walk_g; /* W<g>: the bounce of a walk, 0.35 g if not given */
+static int sticker_uid = -1; /* the last sticker picked on the stickers screen */
+static void on_sticker(int idx) { sticker_uid = idx; }
 static float room_db = -1; /* V<db>: the pretend mic hears white noise this loud; < 0: no mic */
 static bool blowing;
 
@@ -116,6 +121,13 @@ static void run_event(const char *ev)
     else if (ev[0] == 'U') pip_wake_up();
     else if (ev[0] == 'D') pip_dev(atoi(ev + 1) != 0); /* D1: developer mode on */
     else if (ev[0] == 'o') shell_open(ev + 1);
+    else if (ev[0] == 't') { /* t<text>: a Telegram message through tgview_show, '_' is a space */
+        char msg[512];
+        snprintf(msg, sizeof msg, "%s", ev + 1);
+        for (char *p = msg; *p; p++)
+            if (*p == '_') *p = ' ';
+        tgview_show(msg);
+    }
     else if (ev[0] == 'B') { /* pressed, and let go now or after B<s> seconds */
         shell_button(PIP_BTN_BOOT);
         if ((boot_hold = (float)atof(ev + 1)) <= 0) shell_button_up(PIP_BTN_BOOT);
@@ -185,6 +197,7 @@ int main(int argc, char **argv)
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, read_cb);
     shell_create();
+    tgview_on_sticker(on_sticker);
     fake_phone_init();
     shell_battery(82, false); /* a pretend battery */
 
@@ -246,9 +259,9 @@ int main(int argc, char **argv)
            in.fun, in.love, in.walk, in.day_mood);
     pet_why_t why;
     int base = pet_mood_why(pip_pet(), 0, &why);
-    printf("status: mood=%s reaction=%s steps=%d face_down=%d asleep=%d auto=%d screen=%s theme=%d phone=%s shots=%d base=%s why=%d.%d display=%d eco=%d mic=%d %s\n",
+    printf("status: mood=%s reaction=%s steps=%d face_down=%d asleep=%d auto=%d screen=%s theme=%d phone=%s shots=%d base=%s why=%d.%d display=%d eco=%d mic=%d sticker=%d tgtext=%d %s\n",
            in.mood, in.reaction, in.steps, in.face_down, in.asleep, in.auto_mood, shell_where(), theme_index(),
-           *fake_phone_last() ? fake_phone_last() : "-", fake_phone_shots(), pip_mood_name(base), why.kind, why.which, pip_display_on(), pip_eco_on(), pip_mic_wanted(),
-           fake_host_report());
+           *fake_phone_last() ? fake_phone_last() : "-", fake_phone_shots(), pip_mood_name(base), why.kind, why.which, pip_display_on(), pip_eco_on(), pip_mic_wanted(), sticker_uid,
+           tgview_active() ? 1 : 0, fake_host_report());
     return pclose(ff) ? 1 : 0;
 }

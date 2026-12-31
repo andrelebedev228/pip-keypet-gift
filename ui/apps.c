@@ -15,6 +15,7 @@
 #include "pip.h"
 #include "profile.h"
 #include "shell.h"
+#include "tgview.h"
 #include "theme.h"
 #include "voice.h"
 #include <math.h>
@@ -2587,6 +2588,8 @@ const app_t apps[] = {
      .button = phone_music_button, .vertical = true},
     {.id = "camera", .name = "Камера", .icon = ICON_CAMERA, .color = 0x30D158, .open = phone_camera_open, .close = phone_camera_close,
      .button = phone_camera_button, .awake = true},
+    {.id = "stickers", .name = "Стикеры", .icon = ICON_PIP, .color = 0xFF375F, .open = sticker_open, .close = sticker_close,
+     .button = sticker_button, .awake = true},
     {.id = "wifi", .name = "WiFi", .icon = ICON_REMOTE, .open = wifi_page, .close=settings_close, .awake=true, .group="settings"},
     {.id = "bt", .name = "Bluetooth", .icon = ICON_BT, .color = 0x0A84FF, .open = phone_bt_open, .close = phone_bt_close, .group="settings"},
     {.id = "face", .name = "Лицо", .icon = ICON_THEME, .color = 0x86E8FF, .open = face_select, .group="settings"},

@@ -10,6 +10,7 @@
 #include "doodle.h"
 #include "pip.h"
 #include "shell.h"
+#include "tgview.h"
 #include "theme.h"
 #include "voice.h"
 #include <math.h>
@@ -26,6 +27,8 @@ typedef struct {
     char app[24], title[48], text[480]; /* what ANCS sends at most */
     uint8_t hour, min;
     bool unread, secret; /* secret: a code, a password or a bank: only the app is kept */
+    bool voice;          /* a voice message: the user can ask the host to play it */
+    bool local;          /* made by the firmware (Telegram, weather): survives the phone link going away */
 } note_t;
 
 static struct {
@@ -37,6 +40,7 @@ static struct {
     struct { bool has, playing; char title[64], artist[48]; int dur; float pos; uint32_t at; } tr;
     float vol, vol_phone; /* vol: shown; vol_phone: what the phone last said */
     void (*cb)(int cmd, uint32_t uid);
+    void (*voice_cb)(uint32_t uid); /* the user asks to play the voice note uid */
     /* overlays on the top layer */
     lv_obj_t *banner, *call_o, *pair_o, *call_grid, *call_arc;
     lv_timer_t *banner_t, *call_t;
@@ -190,8 +194,14 @@ void phone_link(int state, uint32_t code)
     ph.link = state, ph.code = code;
     if (state == PHONE_PAIRING) ph.pair_host = false, pair_show();
     else if (!ph.pair_host) pair_hide();
-    if (state != PHONE_ON) { /* whatever the phone told us is stale now */
-        ph.n = 0, ph.tr.has = false;
+    if (state != PHONE_ON) { /* whatever the phone told us is stale now; local notes (Telegram, weather) stay */
+        int keep = 0;
+        for (int i = 0; i < ph.n; i++) {
+            if (!ph.notes[i].local) continue;
+            if (keep != i) ph.notes[keep] = ph.notes[i];
+            keep++;
+        }
+        ph.n = keep, ph.tr.has = false;
         if (ph.call.on) phone_call(0, NULL, NULL);
     }
     if (was != state) reopen_app();
@@ -248,7 +258,12 @@ static bool sensitive(const char *app, const char *title, const char *text)
 
 /* the sender and the line under it, as a glance may show them */
 static const char *glance_title(const note_t *n) { return privacy == PHONE_PRIV_OPEN && !n->secret ? n->title : "новое уведомление"; }
-static const char *glance_line(const note_t *n) { return privacy == PHONE_PRIV_OPEN && !n->secret ? (n->text[0] ? n->text : n->title) : "новое уведомление"; }
+static const char *glance_line(const note_t *n)
+{
+    if (privacy != PHONE_PRIV_OPEN || n->secret) return "новое уведомление";
+    if (n->text[0]) return n->text;
+    return n->voice ? "нажми, чтобы послушать" : n->title;
+}
 
 /* ================= incoming call ================= */
 
@@ -426,7 +441,7 @@ static void nt_read(lv_event_t *e) /* "прочитано": gone here and on the
 {
     (void)e;
     int i = note_find(nt.detail_uid);
-    send(PHONE_NOTE_DISMISS, nt.detail_uid);
+    if (ph.link == PHONE_ON) send(PHONE_NOTE_DISMISS, nt.detail_uid); /* a TG note has no phone to dismiss it on */
     if (i >= 0) phone_note_gone(nt.detail_uid); /* rebuilds the list */
     else nt.detail = false, nt_build();
 }
@@ -455,24 +470,33 @@ static void privacy_chip(lv_obj_t *scr) /* under the header: what the screen sho
     lv_obj_align(c, LV_ALIGN_TOP_MID, 0, 72);
 }
 
+static void nt_play(lv_event_t *e) /* "слушать": the open voice note */
+{
+    (void)e;
+    int i = note_find(nt.detail_uid);
+    if (i >= 0 && ph.notes[i].voice && ph.voice_cb) ph.voice_cb(nt.detail_uid);
+}
+
 static void nt_build(void)
 {
     lv_obj_t *scr = nt.scr;
     lv_obj_clean(scr);
     lv_anim_delete(&nt, nt_exec);
-    if (ph.link != PHONE_ON) { offline(scr, ICON_BELL, "уведомления"); return; }
+    if (ph.link != PHONE_ON && !ph.n) { offline(scr, ICON_BELL, "уведомления"); return; } /* local (Telegram) notes need no link */
     int di = nt.detail ? note_find(nt.detail_uid) : -1;
     if (di >= 0) {
         note_t *n = &ph.notes[di]; /* stays unread (and at the bottom of Pip's face) until "прочитано" */
         char t[64];
         snprintf(t, sizeof t, "%s // %02d:%02d", n->app, n->hour, n->min);
         th_header(scr, t, 40);
-        lv_obj_t *l = th_text_at(scr, th->body, th->text, n->secret ? "скрыто" : n->title, 83, 86); /* one column of 300 px, centred */
+        /* the terminal puts the BOOT hint ("назад") at (40,100): keep the title and the text window below it */
+        int title_y = TH_TERMINAL ? 118 : 86, win_y = TH_TERMINAL ? 164 : 152;
+        lv_obj_t *l = th_text_at(scr, th->body, th->text, n->secret ? "скрыто" : n->title, 83, title_y); /* one column of 300 px, centred */
         lv_obj_set_width(l, 300), lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
         /* the whole text in a window that scrolls with the finger; a thin bar shows where you are */
         lv_obj_t *win = lv_obj_create(scr);
         lv_obj_remove_style_all(win);
-        lv_obj_set_pos(win, 83, 152);
+        lv_obj_set_pos(win, 83, win_y);
         lv_obj_set_size(win, 310, 4 * (lv_font_get_line_height(th->small) + 6) - 6 + 2); /* four whole lines */
         lv_obj_set_scroll_dir(win, LV_DIR_VER);
         lv_obj_set_scrollbar_mode(win, LV_SCROLLBAR_MODE_ACTIVE);
@@ -485,8 +509,13 @@ static void nt_build(void)
         lv_obj_set_width(l, 292);
         lv_obj_set_style_text_line_space(l, 6, 0);
         lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
-        th_button_at(scr, 128, 300, 210, hint(TH_UP, "прочитано"), true, nt_read);
-        footer(scr, TH_DOWN " назад", 365);
+        if (n->voice) { /* the big button plays it; PWR still marks it read */
+            th_button_at(scr, 128, 300, 210, hint(TH_UP, "слушать"), true, nt_play);
+            footer(scr, TH_UP " прочитано   " TH_DOWN " назад", 365);
+        } else {
+            th_button_at(scr, 128, 300, 210, hint(TH_UP, "прочитано"), true, nt_read);
+            footer(scr, TH_DOWN " назад", 365);
+        }
         return;
     }
     nt.detail = false;
@@ -541,7 +570,7 @@ static void nt_open_focused(void)
 
 static void nt_input(lv_event_t *e)
 {
-    if (nt.detail || !ph.n || ph.link != PHONE_ON) return;
+    if (nt.detail || !ph.n) return;
     lv_event_code_t code = lv_event_get_code(e);
     lv_point_t p;
     lv_indev_get_point(lv_indev_active(), &p);
@@ -592,7 +621,7 @@ void phone_notify_close(void)
 
 bool phone_notify_button(int id)
 {
-    if (ph.link != PHONE_ON) return false;
+    if (ph.link != PHONE_ON && !ph.n) return false; /* local notes are usable without the phone */
     if (nt.detail) {
         if (id == PIP_BTN_PWR) nt_read(NULL);
         else nt.detail = false, nt_build();
@@ -610,7 +639,7 @@ void phone_set_privacy(int mode)
     if (nt.scr) nt.detail = false, nt_build();
 }
 
-void phone_note(uint32_t uid, const char *app, const char *title, const char *text, int hour, int min, bool quiet)
+static void note_add(uint32_t uid, const char *app, const char *title, const char *text, int hour, int min, bool quiet, bool voice)
 {
     if (privacy == PHONE_PRIV_OFF) return;
     if (!ph.notes && !(ph.notes = calloc(MAX_NOTES, sizeof *ph.notes))) return;
@@ -633,13 +662,36 @@ void phone_note(uint32_t uid, const char *app, const char *title, const char *te
         }
     }
     note_t *n = &ph.notes[i];
-    n->uid = uid, n->hour = (uint8_t)hour, n->min = (uint8_t)min, n->unread = true;
+    n->uid = uid, n->hour = (uint8_t)hour, n->min = (uint8_t)min, n->unread = true, n->voice = voice;
+    n->local = voice || !strcmp(app ? app : "", "Telegram") || !strcmp(app ? app : "", "Погода");
     copy(n->app, sizeof n->app, app);
     n->secret = sensitive(app ? app : "", title ? title : "", text ? text : "");
     copy(n->title, sizeof n->title, n->secret ? "" : title); /* a code or a bank is not even kept */
     copy(n->text, sizeof n->text, n->secret ? "" : text);
     drawable_only(n->app), drawable_only(n->title), drawable_only(n->text);
     if (nt.scr) { if (!nt.detail) nt_build(); }
+}
+
+void phone_note(uint32_t uid, const char *app, const char *title, const char *text, int hour, int min, bool quiet)
+{
+    note_add(uid, app, title, text, hour, min, quiet, false);
+}
+
+void phone_note_voice(uint32_t uid, const char *app, const char *title, const char *text, int hour, int min)
+{
+    note_add(uid, app, title, text, hour, min, false, true);
+}
+
+void phone_on_voice(void (*cb)(uint32_t uid)) { ph.voice_cb = cb; }
+
+void phone_debug_dump(void) /* the debug link: what is waiting under the face and in the list */
+{
+    printf("notes=%d link=%d glance=%d privacy=%d\n", ph.n, ph.link, glance_mask, privacy);
+    for (int i = 0; i < ph.n; i++) {
+        const note_t *n = &ph.notes[i];
+        printf("  %d: app=%s title=%s unread=%d voice=%d local=%d text=%s\n", i, n->app, n->title, n->unread, n->voice,
+               n->local, n->text);
+    }
 }
 
 void phone_note_gone(uint32_t uid)
@@ -912,6 +964,7 @@ static void glance_tap(lv_event_t *e)
         for (int i = 0; i < ph.n; i++)
             if (ph.notes[i].unread) {
                 ph.open_uid = ph.notes[i].uid;
+                if (ph.notes[i].voice && ph.voice_cb) ph.voice_cb(ph.notes[i].uid); /* a voice note plays at once */
                 break;
             }
         shell_open("notify"); /* opens straight at that note */
@@ -952,15 +1005,16 @@ static void glance_tick(lv_timer_t *t)
 {
     (void)t;
     bool pip_screen = !strcmp(shell_where(), "pip");
-    bool show = pip_screen && ph.link == PHONE_ON && !ai_present() && pip_display_level() != 1;
+    bool show_base = pip_screen && !ai_present() && pip_display_level() != 1 && !tgview_active(); /* a Telegram text takes the arc */
     int unread = 0, first = -1;
     for (int i = 0; i < ph.n; i++)
         if (ph.notes[i].unread) {
             if (first < 0) first = i;
             unread++;
         }
-    bool music = show && (glance_mask & 2) && ph.tr.has && ph.tr.playing;
-    bool notes = show && (glance_mask & 1) && first >= 0;
+    /* notes may be local (Telegram) and need no phone link; music comes from the iPhone only */
+    bool music = show_base && ph.link == PHONE_ON && (glance_mask & 2) && ph.tr.has && ph.tr.playing;
+    bool notes = show_base && (glance_mask & 1) && first >= 0;
     int kind = GL_NONE;
     if (music && notes) {
         /* both want the pill: a fresh message jumps ahead, then they take turns every few seconds */

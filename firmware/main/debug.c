@@ -276,6 +276,7 @@ static void command(char *line)
     if (!strcmp(c, "tg")) { tg_command(n, arg); return; } /* the Telegram postman */
     if (!strcmp(c, "gift")) { gift_command(n, arg); return; } /* the dates */
     if (!strcmp(c, "wx")) { wx_command(n, arg); return; } /* the morning weather */
+    if (!strcmp(c, "notes")) { ui_lock(); phone_debug_dump(); ui_unlock(); return; }
     if (!strcmp(c, "wifi")) { ai_wifi_probe(); return; } /* heap probe while the AI stack is up */
     if (!strcmp(c, "adv")) { if (n > 1) ble_adv_restart(); printf("ADV active=%d\n", ble_adv_state()); return; }
     if (!strcmp(c, "bat")) { if (n > 1 && !strcmp(arg[1], "clear")) batlog_clear(); batlog_dump(put); return; }

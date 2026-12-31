@@ -27,6 +27,7 @@ void pip_create(lv_obj_t *parent);
 void pip_set_mood(int mood);                      /* pin a mood by hand (turns the automatic one off) */
 void pip_auto(bool on);                           /* mood follows the pet's needs and day */
 void pip_time(int64_t unix_s, int tz_min);        /* wall clock, call often; the pet catches up any gap */
+bool pip_sleeping(void);                          /* asleep right now: the night sleep or the night on the charger */
 void pip_action(int act);                         /* PIP_ACT_*: feed, play */
 /* The pet state to persist, and restoring it (false if it is from another version). */
 const void *pip_pet_state(size_t *size);
