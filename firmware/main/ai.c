@@ -50,6 +50,7 @@ static volatile int rec_len; /* samples */
 static volatile bool recording, rec_stop, voice_waiting;
 static int64_t voice_t0;
 static bool wifi_ready;
+static esp_netif_t *wifi_netif;
 static volatile int wifi_result; /* 0: waiting, 1: got an IP, -1: failed */
 static void clock_ensure(void);
 static void wifi_off(void);
@@ -131,7 +132,7 @@ static bool wifi_boot(char *err, size_t errn)
             snprintf(err, errn, "события сети");
             return false;
         }
-        esp_netif_create_default_wifi_sta();
+        wifi_netif = esp_netif_create_default_wifi_sta();
         stack_up = true; /* once: a failed init below must not add a second default netif */
     }
     wifi_init_config_t ic = WIFI_INIT_CONFIG_DEFAULT();
@@ -180,7 +181,16 @@ static bool wifi_on(const ai_cfg_t *c, char *err, size_t errn)
         return false;
     }
     ESP_LOGI(TAG, "WiFi up: %s", c->ssid);
-    vTaskDelay(pdMS_TO_TICKS(200)); /* let DHCP's DNS answer settle before the first HTTPS call */
+    /* Public Yandex DNS: the router's DHCP DNS sometimes takes 20 s for a first lookup, which made HTTPS time out. */
+    if (wifi_netif) {
+        esp_netif_dns_info_t dns = {0};
+        dns.ip.type = ESP_IPADDR_TYPE_V4;
+        dns.ip.u_addr.ip4.addr = esp_ip4addr_aton("77.88.8.8");
+        esp_netif_set_dns_info(wifi_netif, ESP_NETIF_DNS_MAIN, &dns);
+        dns.ip.u_addr.ip4.addr = esp_ip4addr_aton("77.88.8.1");
+        esp_netif_set_dns_info(wifi_netif, ESP_NETIF_DNS_BACKUP, &dns);
+    }
+    vTaskDelay(pdMS_TO_TICKS(100));
     return true;
 }
 
