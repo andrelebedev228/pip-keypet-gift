@@ -999,6 +999,18 @@ void ble_quiet(bool q)
     ESP_LOGI(TAG, "asleep: Bluetooth off the air");
 }
 
+static struct ble_npl_callout adv_job;
+static int adv_tries;
+static void adv_again(struct ble_npl_event *ev);
+bool ble_adv_state(void) { return ble_gap_adv_active(); }
+void ble_adv_restart(void)
+{
+    if (up && !quiet && !forgetting) {
+        adv_tries = 0;
+        ble_npl_callout_reset(&adv_job, ble_npl_time_ms_to_ticks32(1));
+    }
+}
+
 static void advertise(void)
 {
     if (quiet || forgetting) return; /* a link that just went down would call us back on air */
@@ -1014,8 +1026,12 @@ static void advertise(void)
     struct ble_gap_adv_params p = {.conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN,
                                    .itvl_min = 400, .itvl_max = 800}; /* 250-500 ms: discovery is still quick, the air is quiet */
     int rc = ble_gap_adv_start(b.own_addr, NULL, BLE_HS_FOREVER, &p, gap_event, NULL);
-    if (rc) ESP_LOGW(TAG, "advertising failed: %d", rc);
+    if (rc) {
+        ESP_LOGW(TAG, "advertising failed: %d", rc);
+        if (adv_tries++ < 20) ble_npl_callout_reset(&adv_job, ble_npl_time_ms_to_ticks32(250)); /* controller not ready yet: retry */
+    }
 }
+static void adv_again(struct ble_npl_event *ev) { (void)ev; advertise(); }
 
 /* Bump when the services table changes: phones and computers bonded to the old one are told once (Service Changed, on
    their next connection) to look at our services again instead of trusting the handles they cached. */
@@ -1067,6 +1083,7 @@ void ble_start(void)
     if (nimble_port_init() != ESP_OK) { ESP_LOGE(TAG, "NimBLE did not start"); return; }
     ble_npl_callout_init(&again, nimble_port_get_dflt_eventq(), look_again, NULL);
     ble_npl_callout_init(&forget_job,nimble_port_get_dflt_eventq(),forget_run,NULL);
+    ble_npl_callout_init(&adv_job,nimble_port_get_dflt_eventq(),adv_again,NULL);
     ble_npl_callout_init(&claim, nimble_port_get_dflt_eventq(), claim_phone, NULL);
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.store_status_cb = ble_store_util_status_rr;

@@ -67,8 +67,8 @@ CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 
 # The AI, Telegram and gallery made internal RAM scarce: one BLE activity (the phone) instead of 6, and smaller
 # scan/adv caches. The debug page and the computer use USB.
-CONFIG_BT_CTRL_BLE_MAX_ACT=1
-CONFIG_BT_CTRL_BLE_MAX_ACT_EFF=1
+CONFIG_BT_CTRL_BLE_MAX_ACT=3
+CONFIG_BT_CTRL_BLE_MAX_ACT_EFF=3
 CONFIG_BT_CTRL_BLE_ADV_REPORT_FLOW_CTRL_NUM=50
 CONFIG_BT_CTRL_ADV_DUP_FILT_MAX=10
 CONFIG_BT_CTRL_SCAN_DUPL_CACHE_SIZE=10
