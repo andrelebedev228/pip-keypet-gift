@@ -26,7 +26,7 @@ typedef struct {
 } gal_hdr_t;
 
 static const esp_partition_t *part;
-static uint8_t bounce[4096]; /* flash can only touch internal RAM while its cache is off */
+static uint8_t bounce[512]; /* flash can only touch internal RAM while its cache is off */
 static gal_hdr_t hdr;
 static SemaphoreHandle_t lock;
 static bool loaded;

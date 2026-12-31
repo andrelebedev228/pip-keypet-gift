@@ -31,7 +31,7 @@ void wake_init(void)
     if(nvs_open("keypet",NVS_READONLY,&h)!=ESP_OK)return;
     size_t sz=sizeof personal;
     custom=nvs_get_blob(h,"word1",personal,&sz)==ESP_OK && sz==sizeof personal;
-    for(int i=0;i<3;i++)if(personal[i].n<6||personal[i].n>FRAMES)custom=false;
+    for(int i=0;i<3;i++)if(personal[i].n<8||personal[i].n>20)custom=false; /* a short word, not a noise burst */
     uint8_t on=1;
     if(nvs_get_u8(h,"listen",&on)==ESP_OK)wake_enabled=!!on;
     wake_trained=custom;
@@ -127,8 +127,9 @@ void wake_feed(const int16_t *pcm)
         }else if(result>0){
             int votes=0;
             const sample_t *refs=custom?personal:initial;
-            for(int i=0;i<3;i++)votes+=distance_word(w,refs+i)<(custom?.32f:.26f);
-            if(votes>=2){
+            float lim=custom?.25f:.24f, best=9;
+            for(int i=0;i<3;i++){ float d=distance_word(w,refs+i); if(d<lim)votes++; if(d<best)best=d; }
+            if(w->n>=8 && w->n<=22 && votes>=2){
                 cooldown=70;
                 if(!net_key || !*net_name) ai_reply("Я здесь! Для вопросов настрой WiFi и ключ ИИ.","happy");
                 else{

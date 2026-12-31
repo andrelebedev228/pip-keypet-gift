@@ -52,6 +52,7 @@ static int64_t voice_t0;
 static bool wifi_ready;
 static volatile int wifi_result; /* 0: waiting, 1: got an IP, -1: failed */
 static void clock_ensure(void);
+static void wifi_off(void);
 
 static void cfg_str(nvs_handle_t h, const char *key, char *dst, size_t n)
 {
@@ -162,12 +163,12 @@ static bool wifi_on(const ai_cfg_t *c, char *err, size_t errn)
     xSemaphoreTake(wifi_sem, 0);
     if(esp_wifi_start()!=ESP_OK || esp_wifi_connect()!=ESP_OK){
         snprintf(err,errn,"Не запустился WiFi");
-        esp_wifi_stop();
+        wifi_off();
         return false;
     }
     if (xSemaphoreTake(wifi_sem, pdMS_TO_TICKS(15000)) != pdTRUE || wifi_result != 1) {
         snprintf(err, errn, "нет сети «%s»", c->ssid);
-        esp_wifi_stop();
+        wifi_off();
         return false;
     }
     ESP_LOGI(TAG, "WiFi up: %s", c->ssid);
@@ -176,7 +177,11 @@ static bool wifi_on(const ai_cfg_t *c, char *err, size_t errn)
 
 static void wifi_off(void)
 {
-    if (wifi_ready) esp_wifi_stop();
+    if (!wifi_ready) return;
+    esp_wifi_stop();
+    esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event);
+    esp_event_handler_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event);
+    if (esp_wifi_deinit() == ESP_OK) wifi_ready = false; /* give the driver's internal RAM back until the next request */
 }
 
 /* One radio for the AI and the Telegram postman: whoever needs WiFi takes this lock around connect -> request -> stop. */
@@ -222,7 +227,7 @@ void ai_wifi_probe(void)
     if (ok) {
         esp_err_t e = esp_wifi_start();
         ESP_LOGI(TAG, "wifi start %s, internal=%u", esp_err_to_name(e), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-        esp_wifi_stop();
+        wifi_off();
     }
 }
 
@@ -241,6 +246,35 @@ static const char *json_str(const cJSON *o, const char *key)
 {
     const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, key);
     return cJSON_IsString(v) ? v->valuestring : NULL;
+}
+
+/* Answers are supposed to be strict JSON; a model slips a raw newline or an unescaped quote in, cJSON gives up.
+   This tolerant reader takes the "key":"value" pair as text, turns line breaks into spaces and unescapes. */
+static bool extract_field(const char *s, const char *key, char *out, size_t n)
+{
+    char pat[24];
+    snprintf(pat, sizeof pat, "\"%s\"", key);
+    const char *p = strstr(s, pat);
+    if (!p) return false;
+    p = strchr(p + strlen(pat), ':');
+    if (!p) return false;
+    while (*++p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {}
+    size_t k = 0;
+    bool quoted = *p == '"';
+    if (quoted) p++;
+    while (*p && k + 1 < n && (!quoted || *p != '"')) {
+        if (*p == '\\' && p[1] && p[1] != 'u') {
+            char c = p[1];
+            out[k++] = c == 'n' || c == 't' ? ' ' : c;
+            p += 2;
+        } else if ((unsigned char)*p < 0x20) {
+            if ((*p == '\n' || *p == '\r' || *p == '\t') && k && out[k - 1] != ' ') out[k++] = ' ';
+            p++;
+        } else out[k++] = *p++;
+    }
+    while (k && out[k - 1] == ' ') k--;
+    out[k] = 0;
+    return k > 0;
 }
 
 /* The model answers in JSON: one short line and a mood name the face already knows. */
@@ -279,8 +313,14 @@ static bool parse_reply(const char *body, char **text, char *mood, size_t mood_n
         *text = strdup(reply);
         snprintf(mood, mood_n, "%s", m ? m : "happy");
     } else {
-        *text = strdup(content); /* a model that ignored the JSON request still says something */
-        snprintf(mood, mood_n, "%s", "happy");
+        /* Broken JSON (raw newlines or quotes in the reply): pull the fields out by hand instead of
+           showing the braces on Pip's face. */
+        char rb[900] = "", mb[32] = "";
+        bool got = extract_field(content, "reply", rb, sizeof rb);
+        extract_field(content, "mood", mb, sizeof mb);
+        if (got) *text = strdup(rb);
+        else *text = strdup(content); /* a model that ignored the JSON request still says something */
+        snprintf(mood, mood_n, "%s", mb[0] ? mb : "happy");
     }
     cJSON_Delete(inner);
     cJSON_Delete(r);
@@ -637,7 +677,7 @@ void ai_start(void)
         ESP_LOGE(TAG, "no memory for the AI queue");
         return;
     }
-    xTaskCreate(ai_task, "ai", 9216, NULL, 3, NULL); /* NVS/flash from an internal stack */
+    xTaskCreate(ai_task, "ai", 16384, NULL, 3, NULL); /* NVS/flash from an internal stack */
 }
 
 void ai_ask(const char *prompt)
@@ -749,7 +789,7 @@ void ai_command(int n, char **arg)
         if (e==ESP_OK) e=esp_wifi_scan_get_ap_records(&n,recs);
         if (e!=ESP_OK) printf("SCAN failed %s\n",esp_err_to_name(e));
         else for(int i=0;i<n;i++) printf("AP %s rssi=%d ch=%d auth=%d\n",(char*)recs[i].ssid,recs[i].rssi,recs[i].primary,recs[i].authmode);
-        esp_wifi_stop();
+        wifi_off();
         return;
     }
     if (!strcmp(sub, "ssid") && n > 2) url_decode(arg[2]), cfg_put("ai_ssid", arg[2]), printf("ai: ssid сохранён\n");

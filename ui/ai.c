@@ -46,7 +46,7 @@ static void tick(lv_timer_t *timer)
             lv_obj_align(a.bar[i],LV_ALIGN_TOP_MID,(i-3)*14,226-h/2);
         }
         if(a.state==LISTEN && elapsed>=8000) ai_voice_hold_end();
-        else if(a.state==WAIT && elapsed>=90000) ai_error("Сервер долго отвечает");
+        else if(a.state==WAIT && elapsed>=30000) ai_error("Сервер долго отвечает");
         return;
     }
     if(elapsed<a.delay) return;

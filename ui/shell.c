@@ -290,8 +290,10 @@ static void shrink_weights(int n_out, float f, int n_in, int16_t idx[][3], uint8
 }
 
 /* only touched while the menu rows are rebuilt: keep the scratch out of scarce internal RAM */
-static int16_t sh_xi[SHRINK_MAX][3], sh_yi[SHRINK_MAX][3] EXT_RAM_BSS_ATTR;
-static uint8_t sh_xw[SHRINK_MAX][3], sh_yw[SHRINK_MAX][3] EXT_RAM_BSS_ATTR;
+static int16_t sh_xi[SHRINK_MAX][3] EXT_RAM_BSS_ATTR;
+static int16_t sh_yi[SHRINK_MAX][3] EXT_RAM_BSS_ATTR;
+static uint8_t sh_xw[SHRINK_MAX][3] EXT_RAM_BSS_ATTR;
+static uint8_t sh_yw[SHRINK_MAX][3] EXT_RAM_BSS_ATTR;
 
 static void shrink(const uint8_t *src, int sstride, int w, int h, uint8_t *dst, int dstride, int mw, int mh, float f)
 {
