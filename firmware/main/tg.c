@@ -34,6 +34,9 @@ static const char *TAG = "tg";
 typedef struct { char token[TG_TOKEN], chat[TG_CHAT], api[TG_API]; bool enabled; } tg_cfg_t;
 static volatile bool force_poll;
 
+/* The public Yandex Cloud Function relay takes the operation in the query string (direct function URLs have no path). */
+static bool tg_relay(const char *api) { return strstr(api, "functions.yandexcloud.net") != NULL; }
+
 static void cfg_load(tg_cfg_t *c)
 {
     memset(c, 0, sizeof *c);
@@ -214,8 +217,9 @@ static int16_t *ogg_decode(const uint8_t *d, int n, int seconds, int *out_n)
 
 static bool get_file_path(const tg_cfg_t *c, const char *file_id, char *path, size_t n, char *err, size_t errn)
 {
-    char url[420];
-    snprintf(url, sizeof url, "%s/bot%s/getFile?file_id=%s", c->api, c->token, file_id);
+    char url[520];
+    if (tg_relay(c->api)) snprintf(url, sizeof url, "%s?op=getFile&token=%s&file_id=%s", c->api, c->token, file_id);
+    else snprintf(url, sizeof url, "%s/bot%s/getFile?file_id=%s", c->api, c->token, file_id);
     uint8_t *json = NULL;
     int len = 0;
     bool ok = http_get(url, 4096, &json, &len, err, errn);
@@ -248,8 +252,9 @@ static void play_voice(const tg_cfg_t *c, const char *file_id, int duration)
     uint8_t *file = NULL;
     int len = 0;
     if (got) {
-        char url[420];
-        snprintf(url, sizeof url, "%s/file/bot%s/%s", c->api, c->token, path);
+        char url[520];
+        if (tg_relay(c->api)) snprintf(url, sizeof url, "%s?op=file&token=%s&path=%s", c->api, c->token, path);
+        else snprintf(url, sizeof url, "%s/file/bot%s/%s", c->api, c->token, path);
         got = http_get(url, 600 * 1024, &file, &len, err, sizeof err);
     }
     ai_net_off();
@@ -351,8 +356,9 @@ static int download_photo(const tg_cfg_t *c, const char *file_id)
     uint8_t *file = NULL;
     int len = 0;
     if (got) {
-        char url[420];
-        snprintf(url, sizeof url, "%s/file/bot%s/%s", c->api, c->token, path);
+        char url[520];
+        if (tg_relay(c->api)) snprintf(url, sizeof url, "%s?op=file&token=%s&path=%s", c->api, c->token, path);
+        else snprintf(url, sizeof url, "%s/file/bot%s/%s", c->api, c->token, path);
         got = http_get(url, 2 * 1024 * 1024, &file, &len, err, sizeof err);
     }
     ai_net_off();
@@ -443,10 +449,10 @@ static void tg_poll(void)
         return;
     }
     ai_clock_ensure();
-    char url[420];
+    char url[520];
     uint32_t off = offset_get(), old_off = off;
-    snprintf(url, sizeof url, "%s/bot%s/getUpdates?offset=%lu&limit=5&timeout=0", c.api, c.token,
-             (unsigned long)off);
+    if (tg_relay(c.api)) snprintf(url, sizeof url, "%s?op=getUpdates&token=%s&offset=%lu&limit=5&timeout=0", c.api, c.token, (unsigned long)off);
+    else snprintf(url, sizeof url, "%s/bot%s/getUpdates?offset=%lu&limit=5&timeout=0", c.api, c.token, (unsigned long)off);
     uint8_t *json = NULL;
     int len = 0;
     bool ok = http_get(url, 32768, &json, &len, err, sizeof err);

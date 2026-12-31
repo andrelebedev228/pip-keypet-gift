@@ -2514,6 +2514,7 @@ const app_t apps[] = {
     {.id = "care", .name = "Пип", .icon = ICON_PIP, .color = 0x00DAC3, .open = care_open, .close = care_close},
     {.id = "settings", .name = "Настройки", .icon = ICON_THEME, .color = 0x86E8FF, .open = settings_open},
     {.id = "gift", .name = "Вместе", .icon = ICON_PIP, .color = 0xFF375F, .open = gift_open, .close = gift_close},
+    {.id = "photos", .name = "Галерея", .icon = ICON_CAMERA, .color = 0x30D158, .open = photos_open, .close = photos_close, .awake = true},
     {.id = "games", .name = "Игры", .icon = ICON_GAME, .color = 0xDB34F2, .open = games_open},
     {.id = "torch", .name = "Фонарик", .icon = ICON_TORCH, .color = 0xFFD600, .open = torch_open, .awake = true},
     {.id = "notify", .name = "Уведомления", .icon = ICON_BELL, .color = 0xFF375F, .open = phone_notify_open, .close = phone_notify_close,
@@ -2551,11 +2552,9 @@ const app_t apps[] = {
     {.id = "style", .name = "Стиль", .icon = ICON_THEME, .color = 0x3CD3FE, .open = style_open, .button = style_button},
     {.id = "remote", .name = "Пульт", .icon = ICON_REMOTE, .color = 0x5E5CE6, .open = phone_remote_open, .close = phone_remote_close,
      .button = phone_remote_button, .button_up = phone_remote_button_up, .imu = phone_remote_imu, .gyro = phone_remote_gyro, .awake = true},
-    /* hidden for now: photos come only through Telegram, which is unreachable from the keychain directly */
-    {.id = "photos", .name = "Галерея", .icon = ICON_CAMERA, .color = 0x30D158, .open = photos_open, .close = photos_close, .awake = true},
 };
 
 const int app_total = sizeof apps / sizeof apps[0];
-const int app_count = app_total - 6 - 6 - 8; /* six settings pages, six games and eight hidden apps are after the menu */
+const int app_count = app_total - 6 - 6 - 7; /* six settings pages, six games and seven hidden apps are after the menu */
 
 void apps_init(void) { lv_timer_create(timer_watch, 250, NULL); }
