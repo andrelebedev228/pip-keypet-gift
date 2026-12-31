@@ -261,14 +261,17 @@ lv_obj_t *th_footer(lv_obj_t *scr, const char *text, int y)
         if (!*w) continue;
         any = true;
         char t[96];
-        snprintf(t, sizeof t, "%s %s", mk[kind], w);
+        /* The physical keys: the UPPER one is the back/reset key (BOOT), the LOWER one is the open/start key (PWR).
+           Call sites still write TH_UP for the PWR action and TH_DOWN for the BOOT action. */
+        bool pwr = kind == 0, boot = kind == 1;
+        snprintf(t, sizeof t, "%s %s", pwr ? TH_DOWN : boot ? TH_UP : mk[kind], w);
         lv_obj_t *l = th_text(scr, th->tiny, th->dim, t);
-        if (kind == 0) { /* top key */
-            lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_LEFT, 0);
-            lv_obj_set_pos(l, 40, 100);
-        } else if (kind == 1) { /* bottom key */
+        if (pwr) { /* lower key: PWR (open / start / play) */
             lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_LEFT, 0);
             lv_obj_set_pos(l, 38, 344);
+        } else if (boot) { /* upper key: BOOT (back / reset / hide) */
+            lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_LEFT, 0);
+            lv_obj_set_pos(l, 40, 100);
             bottom = l;
         } else {
             lv_obj_align(l, LV_ALIGN_TOP_MID, 0, y);

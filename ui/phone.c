@@ -697,7 +697,7 @@ static void mu_update(lv_timer_t *t)
         lv_label_set_text(mu.title, th_label(has ? ph.tr.title : "ничего не играет"));
         lv_label_set_text(mu.artist, has ? th_label(ph.tr.artist) : "");
         lv_obj_set_style_text_color(mu.title, lv_color_hex(playing || !has ? th->text : th->dim), 0);
-        if (mu.foot_top) lv_label_set_text(mu.foot_top, th_label(playing ? TH_UP " пауза" : TH_UP " играть"));
+        if (mu.foot_top) lv_label_set_text(mu.foot_top, th_label(playing ? TH_DOWN " пауза" : TH_DOWN " играть"));
     }
     float pos = track_pos();
     lv_obj_set_width(mu.bar, has && ph.tr.dur > 0 ? (int32_t)(pos / ph.tr.dur * BAR_W) : 0);

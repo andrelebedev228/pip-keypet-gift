@@ -31,7 +31,7 @@ static const char *TAG = "tg";
 #define TG_MAX_FILE (2 * 1024 * 1024)
 #define TG_MAX_SECONDS 60
 
-typedef struct { char token[TG_TOKEN], chat[TG_CHAT], api[TG_API]; } tg_cfg_t;
+typedef struct { char token[TG_TOKEN], chat[TG_CHAT], api[TG_API]; bool enabled; } tg_cfg_t;
 static volatile bool force_poll;
 
 static void cfg_load(tg_cfg_t *c)
@@ -46,6 +46,10 @@ static void cfg_load(tg_cfg_t *c)
     if (nvs_get_str(h, "tg_chat", c->chat, &n) != ESP_OK) c->chat[0] = 0;
     n = sizeof c->api;
     if (nvs_get_str(h, "tg_api", c->api, &n) != ESP_OK || !c->api[0]) snprintf(c->api, sizeof c->api, "%s", TG_API_DEFAULT);
+    char en[4] = "1";
+    n = sizeof en;
+    if (nvs_get_str(h, "tg_en", en, &n) != ESP_OK) snprintf(en, sizeof en, "1");
+    c->enabled = strcmp(en, "0") != 0;
     nvs_close(h);
 }
 
@@ -430,7 +434,7 @@ static void tg_poll(void)
 {
     tg_cfg_t c;
     cfg_load(&c);
-    if (!c.token[0]) return;
+    if (!c.token[0] || !c.enabled) return;
     char err[96] = "";
     ai_net_lock();
     if (!ai_net_on(err, sizeof err)) {
@@ -635,8 +639,8 @@ void tg_command(int n, char **arg)
     if (n < 2) {
         tg_cfg_t c;
         cfg_load(&c);
-        printf("tg: token=%s, chat=\"%s\", api=%s, offset=%lu\n", c.token[0] ? "есть" : "нет", c.chat, c.api,
-               (unsigned long)offset_get());
+        printf("tg: token=%s, chat=\"%s\", api=%s, on=%d, offset=%lu\n", c.token[0] ? "есть" : "нет", c.chat, c.api,
+               c.enabled ? 1 : 0, (unsigned long)offset_get());
         return;
     }
     if (!strcmp(arg[1], "token") && n > 2) cfg_put("tg_token", arg[2]), printf("tg: токен сохранён\n");
@@ -644,6 +648,8 @@ void tg_command(int n, char **arg)
     else if (!strcmp(arg[1], "poll")) force_poll = true, printf("tg: проверяю\n");
     else if (!strcmp(arg[1], "reset")) offset_put(0), printf("tg: offset сброшен\n");
     else if (!strcmp(arg[1], "base") && n > 2) cfg_put("tg_api", arg[2]), printf("tg: адрес API сохранён\n");
+    else if (!strcmp(arg[1], "on")) cfg_put("tg_en", "1"), printf("tg: почта включена\n");
+    else if (!strcmp(arg[1], "off")) cfg_put("tg_en", "0"), printf("tg: почта выключена\n");
     else printf("tg: token|chat|poll|reset\n");
 }
 

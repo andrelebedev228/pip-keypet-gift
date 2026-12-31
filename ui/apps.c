@@ -276,7 +276,7 @@ static void timer_ui_term(void)
     }
     lv_obj_set_flag(tm_.go, LV_OBJ_FLAG_HIDDEN, tm_.running);
     lv_obj_set_flag(tm_.pause, LV_OBJ_FLAG_HIDDEN, !tm_.running);
-    lv_label_set_text(tm_.foot, th_label(fresh ? TH_DOWN " назад" : TH_DOWN " сброс"));
+    lv_label_set_text(tm_.foot, th_label(fresh ? TH_UP " назад" : TH_UP " сброс"));
 }
 
 static void timer_ui(lv_timer_t *t)
@@ -1189,8 +1189,8 @@ static void sw_draw_term(void)
         snprintf(t, sizeof t, "%02u:%02u.%02u", (unsigned)(lap / 60000), (unsigned)(lap / 1000 % 60), (unsigned)(lap / 10 % 100));
         th_leader(sw.lap_rows[k], key, t, 234);
     }
-    if (sw.foot_top) lv_label_set_text(sw.foot_top, th_label(sw.running ? TH_UP " круг" : e ? TH_UP " дальше" : TH_UP " старт"));
-    lv_label_set_text(sw.foot, th_label(sw.running || e ? TH_DOWN " сброс" : TH_DOWN " назад"));
+    if (sw.foot_top) lv_label_set_text(sw.foot_top, th_label(sw.running ? TH_DOWN " круг" : e ? TH_DOWN " дальше" : TH_DOWN " старт"));
+    lv_label_set_text(sw.foot, th_label(sw.running || e ? TH_UP " сброс" : TH_UP " назад"));
 }
 
 static void sw_draw(lv_timer_t *t)
@@ -2514,7 +2514,6 @@ const app_t apps[] = {
     {.id = "care", .name = "Пип", .icon = ICON_PIP, .color = 0x00DAC3, .open = care_open, .close = care_close},
     {.id = "settings", .name = "Настройки", .icon = ICON_THEME, .color = 0x86E8FF, .open = settings_open},
     {.id = "gift", .name = "Вместе", .icon = ICON_PIP, .color = 0xFF375F, .open = gift_open, .close = gift_close},
-    {.id = "photos", .name = "Галерея", .icon = ICON_CAMERA, .color = 0x30D158, .open = photos_open, .close = photos_close, .awake = true},
     {.id = "games", .name = "Игры", .icon = ICON_GAME, .color = 0xDB34F2, .open = games_open},
     {.id = "torch", .name = "Фонарик", .icon = ICON_TORCH, .color = 0xFFD600, .open = torch_open, .awake = true},
     {.id = "notify", .name = "Уведомления", .icon = ICON_BELL, .color = 0xFF375F, .open = phone_notify_open, .close = phone_notify_close,
@@ -2552,9 +2551,11 @@ const app_t apps[] = {
     {.id = "style", .name = "Стиль", .icon = ICON_THEME, .color = 0x3CD3FE, .open = style_open, .button = style_button},
     {.id = "remote", .name = "Пульт", .icon = ICON_REMOTE, .color = 0x5E5CE6, .open = phone_remote_open, .close = phone_remote_close,
      .button = phone_remote_button, .button_up = phone_remote_button_up, .imu = phone_remote_imu, .gyro = phone_remote_gyro, .awake = true},
+    /* hidden for now: photos come only through Telegram, which is unreachable from the keychain directly */
+    {.id = "photos", .name = "Галерея", .icon = ICON_CAMERA, .color = 0x30D158, .open = photos_open, .close = photos_close, .awake = true},
 };
 
 const int app_total = sizeof apps / sizeof apps[0];
-const int app_count = app_total - 4 - 6 - 7; /* games and hidden apps are after the menu */
+const int app_count = app_total - 6 - 6 - 8; /* six settings pages, six games and eight hidden apps are after the menu */
 
 void apps_init(void) { lv_timer_create(timer_watch, 250, NULL); }
