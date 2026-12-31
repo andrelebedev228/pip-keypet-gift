@@ -1,6 +1,7 @@
 #include "theme.h"
 #include "shell.h"
 #include <limits.h>
+#include <stdio.h>
 #include <math.h>
 #include <string.h>
 
@@ -225,11 +226,66 @@ lv_obj_t *th_header(lv_obj_t *scr, const char *text, int y)
     return l;
 }
 
+/* The key hints sit next to the physical keys (they are on the left side of the case, top and bottom):
+   "▲ ..." just above the top one, "▼ ..." just above the bottom one. Swipe hints stay in the middle.
+   Returns the bottom-key label, or the last one made, so a screen can update its hint later. */
+static int foot_marker(const char *p)
+{
+    static const char *const mk[4] = {TH_UP, TH_DOWN, TH_LEFT, TH_RIGHT};
+    for (int i = 0; i < 4; i++)
+        if (!strncmp(p, mk[i], strlen(mk[i]))) return i;
+    return -1;
+}
+
 lv_obj_t *th_footer(lv_obj_t *scr, const char *text, int y)
 {
-    lv_obj_t *l = th_text(scr, th->tiny, th->dim, text);
-    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, y);
-    return l;
+    static const char *const mk[4] = {TH_UP, TH_DOWN, TH_LEFT, TH_RIGHT};
+    if (!text) text = "";
+    lv_obj_t *bottom = NULL, *last = NULL;
+    bool any = false;
+    const char *p = text;
+    while (*p) {
+        int kind = foot_marker(p);
+        if (kind < 0) { p++; continue; }
+        const char *seg = p + strlen(mk[kind]);
+        p = seg;
+        while (*p && foot_marker(p) < 0) p++;
+        char b[72];
+        size_t n = (size_t)(p - seg);
+        if (n > sizeof b - 1) n = sizeof b - 1;
+        memcpy(b, seg, n), b[n] = 0;
+        char *w = b;
+        while (*w == ' ') w++;
+        char *e = w + strlen(w);
+        while (e > w && e[-1] == ' ') *--e = 0;
+        if (!*w) continue;
+        any = true;
+        char t[96];
+        snprintf(t, sizeof t, "%s %s", mk[kind], w);
+        lv_obj_t *l = th_text(scr, th->tiny, th->dim, t);
+        if (kind == 0) { /* top key */
+            lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_LEFT, 0);
+            lv_obj_set_pos(l, 40, 100);
+        } else if (kind == 1) { /* bottom key */
+            lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_LEFT, 0);
+            lv_obj_set_pos(l, 38, 344);
+            bottom = l;
+        } else {
+            lv_obj_align(l, LV_ALIGN_TOP_MID, 0, y);
+        }
+        last = l;
+    }
+    if (!any) {
+        lv_obj_t *l = th_text(scr, th->tiny, th->dim, text);
+        if (!*text) { /* a hint filled in later (timer, stopwatch, music): parked at the lower key */
+            lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_LEFT, 0);
+            lv_obj_set_pos(l, 38, 344);
+            return l;
+        }
+        lv_obj_align(l, LV_ALIGN_TOP_MID, 0, y);
+        return l;
+    }
+    return bottom ? bottom : last;
 }
 
 static int utf8_len(const char *s)

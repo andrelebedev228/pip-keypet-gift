@@ -31,8 +31,10 @@
 #include "phone.h"
 #include "shell.h"
 #include "theme.h"
+#include "voice.h"
 #include "shell.h"
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -296,6 +298,9 @@ static void command(char *line)
     else if (!strcmp(c, "bright") && n > 1) settings_bright((int)a1), settings_save(); /* % */
     else if (!strcmp(c, "deep") && n > 1) settings_deep((int)a1); /* minutes; 0 never */
     else if (!strcmp(c, "privacy") && n > 1) phone_set_privacy((int)a1), settings_save();
+    else if (!strcmp(c, "glance")) { if (n > 1) phone_set_glance((int)a1), settings_save(); printf("glance=%d\n", phone_glance_mode()); }
+    else if (!strcmp(c, "vol")) { if (n > 1) voice_set_volume(a1 / 100.0f); printf("vol=%d mute=%d\n", (int)lroundf(voice_level() * 100), voice_muted()); }
+    else if (!strcmp(c, "mute")) { if (n > 1) voice_set_muted(a1 != 0); printf("vol=%d mute=%d\n", (int)lroundf(voice_level() * 100), voice_muted()); }
     else if (!strcmp(c, "theme") && n > 1) shell_set_theme((int)a1);                   /* kept by main.c theme_keep */
     else if (!strcmp(c, "demo")) {
         demo_s = (int)a1, demo_n = 0, demo_k = 0, demo_next = 0;

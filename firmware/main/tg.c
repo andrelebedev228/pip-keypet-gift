@@ -26,21 +26,26 @@
 static const char *TAG = "tg";
 #define TG_TOKEN 96
 #define TG_CHAT 32
+#define TG_API 128
+#define TG_API_DEFAULT "https://api.telegram.org"
 #define TG_MAX_FILE (2 * 1024 * 1024)
 #define TG_MAX_SECONDS 60
 
-typedef struct { char token[TG_TOKEN], chat[TG_CHAT]; } tg_cfg_t;
+typedef struct { char token[TG_TOKEN], chat[TG_CHAT], api[TG_API]; } tg_cfg_t;
 static volatile bool force_poll;
 
 static void cfg_load(tg_cfg_t *c)
 {
     memset(c, 0, sizeof *c);
+    snprintf(c->api, sizeof c->api, "%s", TG_API_DEFAULT);
     nvs_handle_t h;
     if (nvs_open("keypet", NVS_READONLY, &h) != ESP_OK) return;
     size_t n = sizeof c->token;
     if (nvs_get_str(h, "tg_token", c->token, &n) != ESP_OK) c->token[0] = 0;
     n = sizeof c->chat;
     if (nvs_get_str(h, "tg_chat", c->chat, &n) != ESP_OK) c->chat[0] = 0;
+    n = sizeof c->api;
+    if (nvs_get_str(h, "tg_api", c->api, &n) != ESP_OK || !c->api[0]) snprintf(c->api, sizeof c->api, "%s", TG_API_DEFAULT);
     nvs_close(h);
 }
 
@@ -206,7 +211,7 @@ static int16_t *ogg_decode(const uint8_t *d, int n, int seconds, int *out_n)
 static bool get_file_path(const tg_cfg_t *c, const char *file_id, char *path, size_t n, char *err, size_t errn)
 {
     char url[420];
-    snprintf(url, sizeof url, "https://api.telegram.org/bot%s/getFile?file_id=%s", c->token, file_id);
+    snprintf(url, sizeof url, "%s/bot%s/getFile?file_id=%s", c->api, c->token, file_id);
     uint8_t *json = NULL;
     int len = 0;
     bool ok = http_get(url, 4096, &json, &len, err, errn);
@@ -240,7 +245,7 @@ static void play_voice(const tg_cfg_t *c, const char *file_id, int duration)
     int len = 0;
     if (got) {
         char url[420];
-        snprintf(url, sizeof url, "https://api.telegram.org/file/bot%s/%s", c->token, path);
+        snprintf(url, sizeof url, "%s/file/bot%s/%s", c->api, c->token, path);
         got = http_get(url, 600 * 1024, &file, &len, err, sizeof err);
     }
     ai_net_off();
@@ -265,16 +270,20 @@ static void play_voice(const tg_cfg_t *c, const char *file_id, int duration)
 /* Telegram photos are JPEG: decode to RGB565, center-crop to a square and store 466x466 in flash. */
 static const cJSON *best_photo(const cJSON *arr)
 {
-    const cJSON *p, *best = NULL, *small = NULL;
-    int bw = 0, sw = 99999;
+    /* The decoded frame must fit in PSRAM next to the rest of the UI: keep it under ~600k pixels (<= 1.2 MB
+       RGB565). A 466-px round screen does not need more; Telegram offers 800/320/90 versions as well as 1280. */
+    const cJSON *p, *fit = NULL, *small = NULL;
+    int fw = 0, sw = 999999999;
     cJSON_ArrayForEach(p, arr) {
         const cJSON *w = cJSON_GetObjectItemCaseSensitive(p, "width");
-        if (!cJSON_IsNumber(w)) continue;
-        int ww = (int)w->valuedouble;
-        if (!small || ww < sw) small = p, sw = ww;
-        if (ww <= 1280 && ww > bw) best = p, bw = ww;
+        const cJSON *h = cJSON_GetObjectItemCaseSensitive(p, "height");
+        if (!cJSON_IsNumber(w) || !cJSON_IsNumber(h)) continue;
+        int ww = (int)w->valuedouble, hh = (int)h->valuedouble;
+        long area = (long)ww * hh;
+        if (area < sw) small = p, sw = (int)area;
+        if (area <= 600000 && ww > fw) fit = p, fw = ww;
     }
-    return best ? best : small;
+    return fit ? fit : small;
 }
 
 static bool jpeg_to_frame(const uint8_t *jpg, int len, uint16_t *dst)
@@ -282,21 +291,24 @@ static bool jpeg_to_frame(const uint8_t *jpg, int len, uint16_t *dst)
     jpeg_dec_config_t cfg = DEFAULT_JPEG_DEC_CONFIG();
     cfg.output_type = JPEG_PIXEL_FORMAT_RGB565_LE;
     jpeg_dec_handle_t dec = NULL;
-    if (jpeg_dec_open(&cfg, &dec) != JPEG_ERR_OK) return false;
+    if (jpeg_dec_open(&cfg, &dec) != JPEG_ERR_OK) { ESP_LOGW(TAG, "jpeg: decoder open failed"); return false; }
     jpeg_dec_io_t io = {.inbuf = (uint8_t *)jpg, .inbuf_len = len};
     jpeg_dec_header_info_t info;
     if (jpeg_dec_parse_header(dec, &io, &info) != JPEG_ERR_OK) {
+        ESP_LOGW(TAG, "jpeg: header failed (%d bytes)", len);
         jpeg_dec_close(dec);
         return false;
     }
     int w = info.width, h = info.height;
     if (w < 8 || h < 8 || w > 1600 || h > 1600) {
+        ESP_LOGW(TAG, "jpeg: size %dx%d not supported", w, h);
         jpeg_dec_close(dec);
         return false;
     }
     size_t bytes = (size_t)w * h * 2;
     uint8_t *out = heap_caps_aligned_alloc(16, bytes, MALLOC_CAP_SPIRAM);
     if (!out) {
+        ESP_LOGW(TAG, "jpeg: no memory for %dx%d (%u bytes)", w, h, (unsigned)bytes);
         jpeg_dec_close(dec);
         return false;
     }
@@ -304,6 +316,7 @@ static bool jpeg_to_frame(const uint8_t *jpg, int len, uint16_t *dst)
     jpeg_error_t r = jpeg_dec_process(dec, &io);
     jpeg_dec_close(dec);
     if (r != JPEG_ERR_OK) {
+        ESP_LOGW(TAG, "jpeg: decode failed %d (%dx%d)", (int)r, w, h);
         free(out);
         return false;
     }
@@ -335,7 +348,7 @@ static int download_photo(const tg_cfg_t *c, const char *file_id)
     int len = 0;
     if (got) {
         char url[420];
-        snprintf(url, sizeof url, "https://api.telegram.org/file/bot%s/%s", c->token, path);
+        snprintf(url, sizeof url, "%s/file/bot%s/%s", c->api, c->token, path);
         got = http_get(url, 2 * 1024 * 1024, &file, &len, err, sizeof err);
     }
     ai_net_off();
@@ -428,7 +441,7 @@ static void tg_poll(void)
     ai_clock_ensure();
     char url[420];
     uint32_t off = offset_get(), old_off = off;
-    snprintf(url, sizeof url, "https://api.telegram.org/bot%s/getUpdates?offset=%lu&limit=5&timeout=0", c.token,
+    snprintf(url, sizeof url, "%s/bot%s/getUpdates?offset=%lu&limit=5&timeout=0", c.api, c.token,
              (unsigned long)off);
     uint8_t *json = NULL;
     int len = 0;
@@ -622,7 +635,7 @@ void tg_command(int n, char **arg)
     if (n < 2) {
         tg_cfg_t c;
         cfg_load(&c);
-        printf("tg: token=%s, chat=\"%s\", offset=%lu\n", c.token[0] ? "есть" : "нет", c.chat,
+        printf("tg: token=%s, chat=\"%s\", api=%s, offset=%lu\n", c.token[0] ? "есть" : "нет", c.chat, c.api,
                (unsigned long)offset_get());
         return;
     }
@@ -630,6 +643,7 @@ void tg_command(int n, char **arg)
     else if (!strcmp(arg[1], "chat") && n > 2) cfg_put("tg_chat", arg[2]), printf("tg: чат сохранён\n");
     else if (!strcmp(arg[1], "poll")) force_poll = true, printf("tg: проверяю\n");
     else if (!strcmp(arg[1], "reset")) offset_put(0), printf("tg: offset сброшен\n");
+    else if (!strcmp(arg[1], "base") && n > 2) cfg_put("tg_api", arg[2]), printf("tg: адрес API сохранён\n");
     else printf("tg: token|chat|poll|reset\n");
 }
 

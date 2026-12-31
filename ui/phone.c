@@ -197,34 +197,25 @@ void phone_link(int state, uint32_t code)
     if (was != state) reopen_app();
 }
 
-/* ================= the banner over whatever is on screen ================= */
-
-static void banner_hide(void)
-{
-    if (ph.banner_t) lv_timer_delete(ph.banner_t), ph.banner_t = NULL;
-    if (ph.banner) {
-        if (lv_obj_get_user_data(ph.banner)) lv_obj_delete(lv_obj_get_user_data(ph.banner)); /* its hints */
-        lv_obj_delete(ph.banner), ph.banner = NULL, pip_glance(0, 0, 0);
-    }
-}
-
-static void banner_open(void)
-{
-    ph.open_uid = ph.banner_uid;
-    banner_hide();
-    shell_open("notify");
-}
-
-static void banner_tap(lv_event_t *e) { (void)e; banner_open(); }
-static void banner_timeout(lv_timer_t *t) { (void)t; ph.banner_t = NULL; banner_hide(); }
-static void height_exec(void *o, int32_t v) { lv_obj_set_height(o, v); }
-
 /* ---------- privacy ---------- */
 static int privacy = PHONE_PRIV_HIDE;
 static void (*privacy_cb)(int);
 static const char *const privacy_word[PHONE_PRIV_COUNT] = {"открыто", "скрыто", "выкл"};
 void phone_on_privacy(void (*cb)(int)) { privacy_cb = cb; }
 int phone_privacy(void) { return privacy; }
+
+/* What the pill under Pip's face may show: bit 0 notifications, bit 1 music. Kept by the host. */
+static int glance_mask = 3;
+static void (*glance_cb)(int);
+static void glance_note_arrived(void);
+void phone_on_glance(void (*cb)(int)) { glance_cb = cb; }
+int phone_glance_mode(void) { return glance_mask; }
+void phone_set_glance(int m) { glance_mask = m & 3; }
+void phone_toggle_glance(int bit)
+{
+    glance_mask ^= bit & 3;
+    if (glance_cb) glance_cb(glance_mask);
+}
 
 static void lower(char *d, size_t n, const char *s) /* UTF-8 lower case for Latin and Russian, to search in */
 {
@@ -257,45 +248,6 @@ static bool sensitive(const char *app, const char *title, const char *text)
 
 /* the sender and the line under it, as a glance may show them */
 static const char *glance_title(const note_t *n) { return privacy == PHONE_PRIV_OPEN && !n->secret ? n->title : "новое уведомление"; }
-static const char *glance_text(const note_t *n) { return privacy == PHONE_PRIV_OPEN && !n->secret ? n->text : ""; }
-
-static void banner_show(const note_t *n)
-{
-    banner_hide();
-    ph.banner_uid = n->uid;
-    lv_obj_t *b = ph.banner = th_box(lv_layer_top(), 93, 52, 280, 100, TH_TERMINAL ? 0 : 16, TH_TERMINAL ? th->bg : th->panel);
-    if (TH_TERMINAL) lv_obj_set_style_border_width(b, 2, 0), lv_obj_set_style_border_color(b, lv_color_hex(th->text), 0);
-    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(b, banner_tap, LV_EVENT_CLICKED, NULL);
-    th_box(b, 12, 12, 9, 9, TH_TERMINAL ? 0 : LV_RADIUS_CIRCLE, TH_TERMINAL ? th->text : th->accent); /* unread */
-    char t[64];
-    snprintf(t, sizeof t, "%s // сейчас", n->app);
-    lv_obj_t *l = th_text_at(b, th->tiny_bold, th->dim, t, 29, 6);
-    lv_obj_set_width(l, 240), lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-    l = th_text_at(b, th->button ? th->button : th->small, th->text, glance_title(n), 12, 30);
-    lv_obj_set_width(l, 254), lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-    l = th_text_at(b, th->tiny, th->dim, glance_text(n), 12, 60);
-    lv_obj_set_width(l, 254), lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-    lv_obj_set_height(l, lv_font_get_line_height(th->tiny));
-    /* drops in like a scan, top down */
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, b);
-    lv_anim_set_exec_cb(&a, height_exec);
-    lv_anim_set_values(&a, 0, 100);
-    lv_anim_set_duration(&a, 180);
-    lv_anim_start(&a);
-    ph.banner_t = lv_timer_create(banner_timeout, 6000, NULL);
-    lv_timer_set_repeat_count(ph.banner_t, 1);
-    lv_obj_t *hints = footer(b, TH_UP " открыть   " TH_DOWN " скрыть", 0);
-    if (hints) { /* on the top layer, below the banner's own clip */
-        lv_obj_set_parent(hints, lv_layer_top());
-        lv_obj_align(hints, LV_ALIGN_TOP_MID, 0, 404);
-        lv_obj_set_user_data(b, hints);
-    }
-    pip_glance(SCR / 2, 330, 6); /* Pip lowers his eyes and makes room */
-    voice_say(VOICE_HM);
-}
 
 /* ================= incoming call ================= */
 
@@ -331,7 +283,6 @@ static void call_show(void)
 {
     pip_wake();
     call_hide();
-    banner_hide();
     lv_obj_t *o = ph.call_o = layer();
     ph.call_arc = NULL;
     if (TH_TERMINAL) th_ring(ph.call_cells, 60, 210, 8), ph.call_grid = th_cells(o, ph.call_cells, 60);
@@ -367,12 +318,11 @@ bool phone_button(int id)
     bool top = id == PIP_BTN_PWR;
     if (ph.pair_o) pair_answer(top);
     else if (ph.call_o) call_answer(top);
-    else if (ph.banner) top ? banner_open() : banner_hide();
     else return false;
     return true;
 }
 
-const char *phone_where(void) { return ph.pair_o ? "pair" : ph.call_o ? "call" : ph.banner ? "banner" : NULL; }
+const char *phone_where(void) { return ph.pair_o ? "pair" : ph.call_o ? "call" : NULL; }
 
 /* ================= no phone yet: what the apps show ================= */
 
@@ -621,7 +571,6 @@ static void nt_input(lv_event_t *e)
 void phone_notify_open(lv_obj_t *scr)
 {
     ph.app = "notify";
-    banner_hide(); /* it is all here now */
     nt.scr = scr;
     nt.detail = false;
     nt.focus = 0;
@@ -657,7 +606,7 @@ bool phone_notify_button(int id)
 void phone_set_privacy(int mode)
 {
     privacy = mode >= 0 && mode < PHONE_PRIV_COUNT ? mode : PHONE_PRIV_HIDE;
-    if (privacy == PHONE_PRIV_OFF) ph.n = 0, banner_hide(); /* off: forget what was here too */
+    if (privacy == PHONE_PRIV_OFF) ph.n = 0; /* off: forget what was here too */
     if (nt.scr) nt.detail = false, nt_build();
 }
 
@@ -671,7 +620,17 @@ void phone_note(uint32_t uid, const char *app, const char *title, const char *te
         if (ph.n < MAX_NOTES) ph.n++;
         i = 0;
         if (nt.scr && !nt.detail) nt.focus = nt.focus + 1 < ph.n ? nt.focus + 1 : nt.focus; /* keep the same one in focus */
-        if (!quiet) pip_note();
+        if (!quiet && (glance_mask & 1)) {
+            /* A burst of messages wakes and beeps once; the rest come in silently without brightening the screen. */
+            static uint32_t last_alert;
+            bool first = !last_alert || lv_tick_elaps(last_alert) >= 15000U;
+            if (first) {
+                last_alert = lv_tick_get();
+                pip_note(true);
+                voice_say(VOICE_HM);
+            } else pip_note(false); /* still counts toward the flood mood, but no wake and no beep */
+            glance_note_arrived();
+        }
     }
     note_t *n = &ph.notes[i];
     n->uid = uid, n->hour = (uint8_t)hour, n->min = (uint8_t)min, n->unread = true;
@@ -681,7 +640,6 @@ void phone_note(uint32_t uid, const char *app, const char *title, const char *te
     copy(n->text, sizeof n->text, n->secret ? "" : text);
     drawable_only(n->app), drawable_only(n->title), drawable_only(n->text);
     if (nt.scr) { if (!nt.detail) nt_build(); }
-    else if (!quiet && !ph.call_o && !ph.pair_o) banner_show(n);
 }
 
 void phone_note_gone(uint32_t uid)
@@ -690,7 +648,6 @@ void phone_note_gone(uint32_t uid)
     if (i < 0) return;
     memmove(&ph.notes[i], &ph.notes[i + 1], sizeof ph.notes[0] * (size_t)(ph.n - i - 1));
     ph.n--;
-    if (ph.banner && ph.banner_uid == uid) banner_hide();
     if (nt.scr) {
         if (nt.detail && nt.detail_uid == uid) nt.detail = false;
         if (nt.focus >= ph.n) nt.focus = ph.n ? ph.n - 1 : 0;
@@ -703,7 +660,7 @@ void phone_note_gone(uint32_t uid)
 
 static void host_send(int what, int dx, int dy);
 static struct {
-    lv_obj_t *scr, *head, *title, *artist, *time, *foot, *bar, *vol, *vol_label, *vol_fill;
+    lv_obj_t *scr, *head, *title, *artist, *time, *foot, *foot_top, *bar, *vol, *vol_label, *vol_fill;
     lv_timer_t *timer;
     lv_point_t press;
     int drag_y;
@@ -740,7 +697,7 @@ static void mu_update(lv_timer_t *t)
         lv_label_set_text(mu.title, th_label(has ? ph.tr.title : "ничего не играет"));
         lv_label_set_text(mu.artist, has ? th_label(ph.tr.artist) : "");
         lv_obj_set_style_text_color(mu.title, lv_color_hex(playing || !has ? th->text : th->dim), 0);
-        if (mu.foot) lv_label_set_text(mu.foot, th_label(playing ? TH_UP " пауза   " TH_DOWN " назад" : TH_UP " играть   " TH_DOWN " назад"));
+        if (mu.foot_top) lv_label_set_text(mu.foot_top, th_label(playing ? TH_UP " пауза" : TH_UP " играть"));
     }
     float pos = track_pos();
     lv_obj_set_width(mu.bar, has && ph.tr.dur > 0 ? (int32_t)(pos / ph.tr.dur * BAR_W) : 0);
@@ -827,7 +784,7 @@ static void mu_input(lv_event_t *e)
 void phone_music_open(lv_obj_t *scr)
 {
     ph.app = "music";
-    mu.scr = scr, mu.title = NULL, mu.vol_fill = NULL, mu.vol_until = 0, mu.shown[0] = 1;
+    mu.scr = scr, mu.title = NULL, mu.vol_fill = NULL, mu.vol_until = 0, mu.shown[0] = 1, mu.foot = NULL, mu.foot_top = NULL;
     mu.pc = ph.host == HOST_ON && (ph.link != PHONE_ON || !ph.mu_phone);
     if (!mu.pc && ph.link != PHONE_ON) { offline(scr, ICON_MUSIC, "музыка"); return; }
     mu.head = th_header(scr, "", 40);
@@ -844,13 +801,15 @@ void phone_music_open(lv_obj_t *scr)
         lv_label_set_text(mu.head, th_label(TH_TERMINAL ? "пип-01 // компьютер" : "музыка // компьютер"));
         lv_label_set_text(mu.title, th_label("компьютер"));
         lv_obj_set_style_text_line_space(th_text_at(scr, th->tiny, th->dim, "свайп: трек\nвверх / вниз: громкость", -1, 236), 4, 0);
-        footer(scr, TH_UP " играть / пауза   " TH_DOWN " назад", 375);
+        footer(scr, TH_UP " играть / пауза", 375);
+        mu.foot = footer(scr, TH_DOWN " назад", 375);
     } else {
         int bh = TH_TERMINAL ? 9 : 4;
         th_box(scr, SCR / 2 - BAR_W / 2, 250, BAR_W, bh, th->radius ? bh / 2 : 0, th_off()); /* the track's run */
         mu.bar = th_box(scr, SCR / 2 - BAR_W / 2, 250, 0, bh, th->radius ? bh / 2 : 0, th->accent);
         mu.time = th_text_at(scr, th->tiny, th_mute(), "", SCR / 2 - BAR_W / 2, 266);
-        mu.foot = footer(scr, "", 375);
+        mu.foot = footer(scr, TH_DOWN " назад", 375);
+        mu.foot_top = footer(scr, TH_UP " пауза", 375);
     }
     if (ph.link == PHONE_ON && ph.host == HOST_ON) /* both here: a tap sends the music app to the other one */
         th_text_at(scr, th->tiny, th_mute(), mu.pc ? "тап: iphone" : "тап: компьютер", -1, TH_TERMINAL ? 330 : 318);
@@ -928,9 +887,19 @@ static struct {
     lv_obj_t *card, *bars[3], *badge, *badge_lbl, *top, *bottom, *line, *fill;
     lv_timer_t *timer;
     int kind, unread_at, prog_px;
+    bool push_note;
     uint32_t rotate_at;
     char top_s[96], bottom_s[176];
 } gl;
+
+static void glance_note_arrived(void)
+{
+    if (!gl.card) return;
+    gl.push_note = true; /* the new message jumps ahead of a playing track for its six seconds */
+    gl.rotate_at = lv_tick_get();
+    gl.unread_at = -1;
+    gl.top_s[0] = gl.bottom_s[0] = 0;
+}
 
 static void glance_y_exec(void *o, int32_t v) { lv_obj_set_y((lv_obj_t *)o, v); }
 
@@ -990,17 +959,24 @@ static void glance_tick(lv_timer_t *t)
             if (first < 0) first = i;
             unread++;
         }
-    bool music = show && ph.tr.has && ph.tr.playing;
-    bool notes = show && first >= 0;
+    bool music = show && (glance_mask & 2) && ph.tr.has && ph.tr.playing;
+    bool notes = show && (glance_mask & 1) && first >= 0;
     int kind = GL_NONE;
     if (music && notes) {
-        /* both want the pill: they take turns every few seconds */
-        if (!gl.rotate_at || lv_tick_elaps(gl.rotate_at) >= 6000) {
+        /* both want the pill: a fresh message jumps ahead, then they take turns every few seconds */
+        if (gl.push_note) {
+            gl.push_note = false;
+            gl.rotate_at = lv_tick_get();
+            kind = GL_NOTIFY;
+        } else if (!gl.rotate_at || lv_tick_elaps(gl.rotate_at) >= 6000) {
             gl.rotate_at = lv_tick_get();
             kind = gl.kind == GL_MUSIC ? GL_NOTIFY : GL_MUSIC;
         } else kind = gl.kind == GL_NOTIFY ? GL_NOTIFY : GL_MUSIC;
-    } else if (music) kind = GL_MUSIC;
-    else if (notes) kind = GL_NOTIFY;
+    } else {
+        gl.push_note = false;
+        if (music) kind = GL_MUSIC;
+        else if (notes) kind = GL_NOTIFY;
+    }
     if (kind != GL_MUSIC && kind != GL_NOTIFY) gl.rotate_at = 0;
     if (kind != gl.kind) {
         gl.kind = kind;

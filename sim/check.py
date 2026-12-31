@@ -35,6 +35,12 @@ def eyes(img):
     far = max(((x + 0.5 - 233) ** 2 + (y + 0.5 - 233) ** 2) ** 0.5 for x, y in pts)
     return sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts), far
 
+# the pill under Pip's face on the main screen: the playing track or an unread note, the face stays the same size
+def under(img):  # lit pixels in the arc under the face
+    return sum(1 for y in range(345, 410, 2) for x in range(120, 346, 2) if img.getpixel((x, y)) > 120)
+def face_px(img):  # lit pixels of the eyes area
+    return sum(1 for y in range(120, 300, 2) for x in range(120, 346, 2) if img.getpixel((x, y)) > 120)
+
 def check(name, cond, info):
     print(("ok  " if cond else "FAIL") + "  " + name + ("" if cond else f"  {info}"))
     return cond
@@ -204,6 +210,12 @@ flick0 = "0.5:d360,240 0.6:m300,240 0.7:m200,240 0.75:u"
 flick = "0.01:H0 " + flick0  # Тишина (hidden in the Style app) keeps the honeycomb tests
 _, st = run(flick, 1.2)
 ok &= check("quick flick on Pip -> menu (not petting)", st["screen"] == "menu" and st["reaction"] != "pet", st)
+_, st = run("0.2:d233,300 0.25:m233,240 0.3:m233,170 0.32:u", 1.0)
+ok &= check("swipe up on Pip -> menu (no button needed)", st["screen"] == "menu", st)
+_, st = run("0.2:d233,233 1.1:u", 3.0)
+ok &= check("hold the face -> voice question goes through on Pip's face", st["screen"] == "pip" and st["mood"] == "puzzled", st)
+_, st = run("0.1:L2 0.2:omusic 0.5:d150,233 0.55:m250,233 0.6:m350,233 0.62:u", 1.2)
+ok &= check("swipe right in the music app -> back to the menu", st["screen"] == "menu", st)
 _, st = run(flick + " 1.2:d233,233 1.25:u", 1.8)
 ok &= check("honeycomb: tap the middle icon -> clock", st["screen"] == "clock", st)
 _, st = run(flick + " 1.2:d171,125 1.25:u", 1.8)
@@ -246,7 +258,7 @@ _, st = run("0.1:H1 " + flick0 + " 1.2:d233,300 1.25:m233,260 1.3:m233,244 1.6:u
 ok &= check("list menu: drag up a row, hold, let go, tap the middle -> care", st["screen"] == "care", st)
 _, st = run("0.1:H3 0.2:P 0.5:d233,330 0.53:m233,280 0.56:m233,230 0.59:m233,180 0.6:u 2.2:P", 2.6)
 ok &= check("list menu: a flick coasts several rows and lands on one", st["screen"] not in ("menu", "clock", "care", "qr"), st)
-app_ids = ["settings", "wifi", "face", "wake", "bt", "clock", "care", "gift", "photos", "qr", "noise", "badge", "games", "xo", "eight", "coin", "dice", "maze", "timer", "stopwatch", "torch", "ball", "style", "notify", "music", "camera", "remote"]
+app_ids = ["settings", "wifi", "sound", "face", "wake", "glance", "bt", "clock", "care", "gift", "photos", "qr", "noise", "badge", "games", "xo", "eight", "coin", "dice", "maze", "timer", "stopwatch", "torch", "ball", "style", "notify", "music", "camera", "remote"]
 # the maze: the physics on its own (perfect mazes, a steered ball gets out, nothing shakes it through a wall), then the app
 r = subprocess.run([os.path.join(os.path.dirname(sim), "maze_test")], capture_output=True, text=True)
 ok &= check("maze: perfect mazes, a steered ball gets out, never through a wall (maze_test)", r.returncode == 0, r.stderr.strip())
@@ -263,10 +275,10 @@ _, st = run("0.1:H1 0.3:ogames 0.8:B", 1.6)
 ok &= check("games in the list menu: bottom button goes back to the menu, not to Pip", st["screen"] == "menu", st)
 _, st = run("0.1:H1 0.3:odice 0.6:B", 1.4)
 ok &= check("back out of a game lands in the list menu (on the games)", st["screen"] == "menu", st)
-_, st = run("0.1:L2 0.4:N", 0.9)
-ok &= check("a notification shows a banner (its text hidden by default)", st["screen"] == "banner", st)
-_, st = run("0.1:L2 0.3:onotify 0.6:d233,86 0.65:u 0.9:B 1.3:N", 1.7)
-ok &= check("privacy off: no banner, nothing kept", st["screen"] != "banner", st)
+img, st = run("0.1:L2 0.4:N", 0.9, "note_bottom")
+ok &= check("a notification shows under Pip's face, not as a banner", st["screen"] == "pip" and under(img) > 60, (st, under(img)))
+img, st = run("0.1:L2 0.3:onotify 0.6:d233,86 0.65:u 0.9:B 1.3:N 1.8:B", 2.2, "privoff")
+ok &= check("privacy off: nothing kept, nothing shown under the face", st["screen"] == "pip" and under(img) == 0, (st, under(img)))
 _, st = run("0.05:H1", 33)
 ok &= check("left alone 30 s: the screen sleeps", st["display"] == "0", st)
 _, st = run("0.05:H1 34:d233,233 34.1:u", 36)
@@ -293,14 +305,18 @@ ok &= check("gift: opens with the dates", st["screen"] == "gift", st)
 # settings: one menu for WiFi, Bluetooth, face and the wake word
 _, st = run("0.01:H0 0.1:osettings", 0.8)
 ok &= check("settings: the single settings app opens", st["screen"] == "settings", st)
-_, st = run("0.01:H0 0.1:osettings 0.5:d233,125 0.55:u", 1.2)
+_, st = run("0.01:H0 0.1:osettings 0.5:d233,108 0.55:u", 1.2)
 ok &= check("settings: the WiFi page opens", st["screen"] == "wifi", st)
+_, st = run("0.01:H0 0.1:osettings 0.5:d233,220 0.55:u", 1.2)
+ok &= check("settings: the sound page opens", st["screen"] == "sound", st)
 _, st = run("0.01:H3 0.2:osettings", 0.8)
 ok &= check("settings: in the list menu it opens the settings rows", st["screen"] == "menu", st)
 _, st = run("0.1:H3 0.2:owake", 0.9)
 ok &= check("settings: the voice (wake word) page opens", st["screen"] == "wake", st)
 _, st = run("0.1:H3 0.2:oface", 0.9)
 ok &= check("settings: the face page opens", st["screen"] == "face", st)
+_, st = run("0.01:H0 0.1:osettings 0.5:d233,388 0.55:u", 1.2)
+ok &= check("settings: the under-face page (notifications / music) opens", st["screen"] == "glance", st)
 
 # Диагностика: the terminal layouts drive the same apps through the buttons the hints promise
 _, st = run("0.1:H3 0.2:P 0.5:d233,300 0.55:m233,260 0.6:m233,244 0.9:u 1.5:P", 1.9)
@@ -316,22 +332,17 @@ ok &= check("phone: pairing shows the code on top", st["screen"] == "pair", st)
 _, st = run("0.1:H3 0.2:L1 0.5:P", 0.9)
 ok &= check("phone: top button confirms the code -> pair_ok, back to Pip", st["phone"] == "pair_ok" and st["screen"] == "pip", st)
 _, st = run("0.1:H3 0.2:L2 0.4:N", 0.8)
-ok &= check("phone: a notification drops a banner over Pip", st["screen"] == "banner", st)
-_, st = run("0.1:H3 0.2:L2 0.4:N", 7.0)
-ok &= check("phone: the banner goes by itself after 6 s", st["screen"] == "pip", st)
-_, st = run("0.1:H3 0.2:L2 0.4:N 0.8:P 1.3:P", 1.7)
-ok &= check("phone: banner -> top opens it -> top again marks it read on the phone", st["phone"] == "note_dismiss" and st["screen"] == "notify", st)
+ok &= check("phone: a notification shows under the face without covering Pip", st["screen"] == "pip", st)
+img, st = run("0.1:H3 0.2:L2 0.4:N", 7.0, "note7")
+ok &= check("phone: the note stays at the bottom until opened", st["screen"] == "pip" and under(img) > 60, (st, under(img)))
+_, st = run("0.1:H3 0.2:L2 0.4:N 0.8:d233,376 0.85:u 1.4:P", 1.9)
+ok &= check("phone: tap the note -> it opens -> top marks it read on the phone", st["phone"] == "note_dismiss" and st["screen"] == "notify", st)
 _, st = run("0.1:H3 0.2:L2 0.4:N 0.5:N 0.6:N 0.8:onotify 1.2:B", 1.6)
 ok &= check("phone: the notification list leaves with the bottom button", st["screen"] == "menu", st)
 _, st = run("0.1:H3 0.2:L2 0.4:C1", 0.8)
 ok &= check("phone: an incoming call takes the screen", st["screen"] == "call", st)
 _, st = run("0.1:H3 0.2:L2 0.4:C1 0.7:B", 1.0)
 ok &= check("phone: bottom button declines the call", st["phone"] == "call_decline" and st["screen"] == "pip", st)
-# the pill under Pip's face on the main screen: the playing track or an unread note, the face stays the same size
-def under(img):  # lit pixels in the arc under the face
-    return sum(1 for y in range(345, 410, 2) for x in range(120, 346, 2) if img.getpixel((x, y)) > 120)
-def face_px(img):  # lit pixels of the eyes area
-    return sum(1 for y in range(120, 300, 2) for x in range(120, 346, 2) if img.getpixel((x, y)) > 120)
 img0, _ = run("0.05:L2", 1.2, "gl0")
 imgm, _ = run("0.05:L2 0.2:M1", 1.2, "glm")
 imgn, _ = run("0.05:L2 0.3:N", 7.5, "gln")
@@ -347,6 +358,8 @@ _, st = run("0.4:d233,376 0.42:u", 0.8)
 ok &= check("phone glance: no phone -> the arc is just Pip (a tap is a poke)", st["screen"] == "pip" and st["reaction"] == "poke", st)
 _, st = run("0.05:L2 0.1:N 0.2:M1 12.5:d233,376 12.55:u", 12.9)
 ok &= check("phone glance: music and a note take turns on the pill", st["screen"] == "notify", st)
+img, _ = run("0.05:h0 0.1:L2 0.2:M1 0.4:N", 1.2, "gl0")
+ok &= check("phone glance: both notifications and music can be switched off", under(img) == 0, under(img))
 _, st = run("0.1:H3 0.2:L2 0.3:M1 0.4:omusic 0.8:P", 1.1)
 ok &= check("phone: music, top button -> play_pause", st["phone"] == "play_pause" and st["screen"] == "music", st)
 _, st = run("0.1:H3 0.2:L2 0.3:M1 0.4:omusic 0.8:d330,240 0.83:m230,240 0.86:m120,240 0.9:u", 1.2)
@@ -429,8 +442,8 @@ for t in (0, 2):
     for a in ("notify", "music", "camera"):
         img, st = run(f"0.1:H{t} 0.15:L2 0.25:M1 0.3:o{a} 0.5:N", 0.9, "th")  # in the list app a new one lands in the list
         lit = sum(1 for y in range(0, 466, 6) for x in range(0, 466, 6) if abs(img.getpixel((x, y)) - img.getpixel((233, 8))) > 40)
-        if st["screen"] != (a if a == "notify" else "banner") or lit < 20: bad.append((a, st["screen"], lit))
-    ok &= check(f"theme {t}: the phone apps draw with a phone connected (banners over the others)", not bad, bad)
+        if st["screen"] != a or lit < 20: bad.append((a, st["screen"], lit))
+    ok &= check(f"theme {t}: the phone apps draw with a phone connected (a note does not cover them)", not bad, bad)
 
 # voice: the synth itself, and Pip speaking through the real paths
 r = subprocess.run([os.path.join(os.path.dirname(sim), "voice_test")], capture_output=True, text=True)

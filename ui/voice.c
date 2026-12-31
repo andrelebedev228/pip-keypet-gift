@@ -21,6 +21,8 @@ typedef struct {
 
 typedef struct { syl_t s[MAX_SYL]; int n; } phrase_t;
 
+static bool muted;
+static void (*change_cb)(float level, bool muted);
 static struct {
     int rate;
     float volume;
@@ -123,14 +125,19 @@ static void compose(phrase_t *p, int sound)
 
 void voice_init(int rate) { v.rate = rate; v.i = v.cur.n = 0; v.rng = 0x1234567u; v.noise = 99; }
 void voice_say(int sound) { if (sound >= 0 && sound < VOICE_COUNT) v.pending = sound; }
-void voice_set_volume(float vol) { v.volume = vol < 0 ? 0 : vol > 1 ? 1 : vol; }
+static void changed(void) { if (change_cb) change_cb(v.volume, muted); }
+void voice_set_volume(float vol) { v.volume = vol < 0 ? 0 : vol > 1 ? 1 : vol; changed(); }
+float voice_level(void) { return v.volume; }
+void voice_set_muted(bool on) { if (muted != on) { muted = on; changed(); } }
+bool voice_muted(void) { return muted; }
+void voice_on_change(void (*cb)(float level, bool muted)) { change_cb = cb; }
 void voice_play_pcm(int16_t *samples, int n)
 {
     free(pcm);
     pcm = samples, pcm_n = samples ? n : 0, pcm_i = 0;
     v.pending = -1, v.i = v.cur.n; /* the note wins over a chirp that was playing */
 }
-float voice_volume(void) { return v.volume; }
+float voice_volume(void) { return muted ? 0 : v.volume; }
 bool voice_busy(void) { return (pcm && pcm_i < pcm_n) || v.pending >= 0 || v.i < v.cur.n; }
 
 const char *voice_name(int sound)
@@ -144,7 +151,7 @@ bool voice_render(int16_t *out, int n)
 {
     if (pcm && pcm_i < pcm_n) { /* a real voice note: straight through */
         int k = 0;
-        while (k < n && pcm_i < pcm_n) out[k++] = (int16_t)(pcm[pcm_i++] * v.volume);
+        while (k < n && pcm_i < pcm_n) out[k++] = (int16_t)(pcm[pcm_i++] * voice_volume());
         if (pcm_i >= pcm_n) free(pcm), pcm = NULL, pcm_n = pcm_i = 0;
         while (k < n) out[k++] = 0;
         return true;
@@ -179,7 +186,7 @@ bool voice_render(int16_t *out, int n)
             }
             v.t += dt;
         }
-        y *= v.volume * 0.6f;
+        y *= voice_volume() * 0.6f;
         y = y / (1 + fabsf(y)); /* soft clip */
         out[k] = (int16_t)(y * 32000);
         if (fabsf(y) > 0.01f) loud = true;

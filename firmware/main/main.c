@@ -20,6 +20,7 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 #include <string.h>
+#include <math.h>
 #include <time.h>
 #include "board.h"
 #include "gallery.h"
@@ -97,6 +98,57 @@ static void privacy_load(void)
     phone_on_privacy(privacy_save);
 }
 
+/* sound: the stored level and the silent mode, kept in NVS when the UI changes them */
+static volatile int vol_pending = -1, mute_pending = -1;
+static void audio_save(float level, bool muted)
+{
+    vol_pending = (int)lroundf(level * 100.0f);
+    mute_pending = muted ? 1 : 0;
+}
+static void audio_store(int vol, int mute)
+{
+    nvs_handle_t h;
+    if (nvs_open("keypet", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_u8(h, "vol", (uint8_t)(vol < 0 ? 0 : vol > 100 ? 100 : vol));
+    nvs_set_u8(h, "mute", (uint8_t)(mute ? 1 : 0));
+    nvs_commit(h);
+    nvs_close(h);
+}
+static void audio_load(void)
+{
+    nvs_handle_t h;
+    uint8_t vol = 80, mute = 0;
+    if (nvs_open("keypet", NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u8(h, "vol", &vol);
+        nvs_get_u8(h, "mute", &mute);
+        nvs_close(h);
+    }
+    voice_set_volume(vol / 100.0f);
+    voice_set_muted(mute != 0);
+    voice_on_change(audio_save);
+}
+
+/* what the pill under Pip's face shows: bit 0 notifications, bit 1 music (kept like privacy) */
+static volatile int glance_pending = -1;
+static void glance_save(int mask) { glance_pending = mask; }
+static void glance_store(int mask)
+{
+    nvs_handle_t h;
+    if (nvs_open("keypet", NVS_READWRITE, &h) != ESP_OK) return;
+    if (nvs_set_u8(h, "glance", (uint8_t)mask) == ESP_OK) nvs_commit(h);
+    nvs_close(h);
+}
+static void glance_load(void)
+{
+    nvs_handle_t h;
+    uint8_t v;
+    if (nvs_open("keypet", NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_u8(h, "glance", &v) == ESP_OK) phone_set_glance(v);
+        nvs_close(h);
+    }
+    phone_on_glance(glance_save);
+}
+
 /* The owner's settings and profile (the badge, the QR links), kept in NVS: what the panel changes */
 static int bright = 50; /* the panel's full brightness, %: 80% is a torch indoors and costs the most after the face */
 static volatile bool bright_changed; /* the panel task applies it */
@@ -116,6 +168,7 @@ void settings_save(void)
     nvs_set_u8(h, "feat", feat);
     nvs_set_u8(h, "bright", (uint8_t)bright);
     nvs_set_u8(h, "cat", pip_cat());
+    nvs_set_u8(h, "glance", (uint8_t)phone_glance_mode());
     nvs_set_u8(h, "eco", pip_eco_on());
     nvs_set_u8(h, "deep", (uint8_t)deep_after);
     nvs_set_i8(h, "privacy", (int8_t)phone_privacy());
@@ -434,6 +487,9 @@ static void sensors_task(void *arg)
         if (now - last_save > SAVE_EVERY_S * 1000000LL) last_save = now, pet_save();
         int pm = privacy_pending;
         if (pm >= 0) privacy_pending = -1, privacy_store(pm);
+        int gm = glance_pending;
+        if (gm >= 0) glance_pending = -1, glance_store(gm);
+        if (vol_pending >= 0) { int vp = vol_pending, mp = mute_pending; vol_pending = mute_pending = -1; audio_store(vp, mp); }
         /* the bottom key is GPIO 0; the top one reaches us as the AXP2101's short-press interrupt
            (a long press is the PMU's own power off) */
         if (boot_prev && !boot) shell_button(PIP_BTN_BOOT);
@@ -900,6 +956,7 @@ void app_main(void)
     lv_rand_set_seed(esp_random());
     theme_load(); /* before the UI is built in it */
     privacy_load();
+    glance_load();
     settings_load();
     wake_init();
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_REFR_START, NULL);
@@ -918,6 +975,7 @@ void app_main(void)
 
     ble_start(); /* first: the controller needs DMA-capable internal RAM before I2S takes it */
     voice_init(AUDIO_RATE);
+    audio_load();
     xTaskCreate(sensors_task, "sensors", 4096, NULL, 5, NULL); /* batlog/pet NVS: internal stack */
     xTaskCreateWithCaps(audio_task, "audio", 4096, NULL, 6, NULL, MALLOC_CAP_SPIRAM);
     ai_start();

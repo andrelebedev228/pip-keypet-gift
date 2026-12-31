@@ -500,7 +500,7 @@ static void chrome_build(void) /* the terminal's header, hints and scroll cells,
     lv_obj_clean(sh.chrome);
     if (!TH_TERMINAL) return;
     sh.head = th_header(sh.chrome, "", 40);
-    th_footer(sh.chrome, sh.group ? TH_UP " открыть   " TH_DOWN " назад" : TH_UP " открыть   " TH_DOWN " пип", 392);
+    th_footer(sh.chrome, sh.group ? TH_UP " открыть   " TH_DOWN " назад" : TH_UP " открыть   " TH_DOWN " к Пипу", 392);
     int top = SCR / 2 - (sh.n * 11 - 2) / 2;
     for (int i = 0; i < sh.n; i++) sh.scroll_cells[i] = (th_cell_t){405, (int16_t)(top + i * 11), 9, 9, th->off};
     sh.scroll = th_cells(sh.chrome, sh.scroll_cells, sh.n);
@@ -571,11 +571,13 @@ static void show_menu(lv_screen_load_anim_t anim)
 
 static void back_to_menu(void);
 
+/* One swipe to go back everywhere: to the right, and down where the app does not use the vertical drag itself. */
 static void app_gesture(lv_event_t *e)
 {
     (void)e;
-    if (sh.open >= 0 && apps[sh.open].vertical) return;
-    if (lv_indev_get_gesture_dir(lv_indev_active()) == LV_DIR_BOTTOM) back_to_menu();
+    lv_dir_t d = lv_indev_get_gesture_dir(lv_indev_active());
+    bool game = sh.open >= 0 && apps[sh.open].group && !strcmp(apps[sh.open].group, "games");
+    if ((d == LV_DIR_RIGHT && !game) || (d == LV_DIR_BOTTOM && !(sh.open >= 0 && apps[sh.open].vertical))) back_to_menu();
 }
 
 static void close_app(void)
@@ -744,6 +746,7 @@ void shell_button(int id)
 static void from_pip(int dir)
 {
     show_menu(sh.style == MENU_HONEYCOMB ? LV_SCREEN_LOAD_ANIM_FADE_IN
+              : dir == 0                 ? LV_SCREEN_LOAD_ANIM_MOVE_TOP
               : dir < 0                  ? LV_SCREEN_LOAD_ANIM_MOVE_LEFT
                                          : LV_SCREEN_LOAD_ANIM_MOVE_RIGHT);
 }

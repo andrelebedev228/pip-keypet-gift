@@ -193,7 +193,7 @@ static struct {
     float spawn_t;
     float t, blink_t, next_blink, next_look, tgx, tgy, idle_roll, beat;
     float micro_x, micro_y, next_micro;
-    bool touching, petting;
+    bool touching, petting, voice_hold;
     float fx, fy, path, frame_ms;
     uint32_t last_tick, press_tick, last_draw, last_seen_ms;
     bool eco;
@@ -337,9 +337,9 @@ void pip_phone(int what)
 static void light_up(void);
 void pip_wake(void) { light_up(); } /* something to look at came: a notification, a call */
 
-void pip_note(void)
+void pip_note(bool wake)
 {
-    light_up();
+    if (wake) light_up();
     s.notes[s.note_i++ % 8] = s.t;
     int n = 0;
     for (int i = 0; i < 8; i++) n += s.notes[i] > 0 && s.t - s.notes[i] < pet_tune.flood_s;
@@ -635,6 +635,12 @@ static void update(float dt)
 {
     power(dt);
     if (ai_present()) pw.idle = 0;
+    /* a still finger held on the face for a moment asks Pip a question by voice (release to send) */
+    if (s.touching && !s.petting && !s.voice_hold && s.path < 25 && lv_tick_elaps(s.press_tick) > 650 &&
+        !ai_pending() && lv_screen_active() == lv_obj_get_screen(s.canvas)) {
+        s.voice_hold = true;
+        ai_voice_hold_begin();
+    }
     /* reactions */
     s.annoy = fmaxf(0, s.annoy - dt * 0.4f);
     s.shakes = fmaxf(0, s.shakes - dt / 20); /* three shakes within about a minute */
@@ -1076,7 +1082,7 @@ static void touch_cb(lv_event_t *e)
         s.fy = p.y;
         s.path += d;
         if (d > 1.5f) s.pet_recent = 0.3f;
-        if (lv_tick_elaps(s.press_tick) > 450 && s.path > 80) s.petting = true; /* quicker is a swipe */
+        if (!s.voice_hold && lv_tick_elaps(s.press_tick) > 450 && s.path > 80) s.petting = true; /* quicker is a swipe */
     }
     if (code == LV_EVENT_PRESSED) {
         pip_seen();
@@ -1084,15 +1090,25 @@ static void touch_cb(lv_event_t *e)
         s.press_tick = lv_tick_get();
         s.touching = true;
         s.petting = false;
+        s.voice_hold = false;
         s.path = s.pet_total = 0;
     } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
         s.touching = false;
+        bool voice = s.voice_hold;
+        s.voice_hold = false;
         s.next_look = frand(0.4f, 1.0f);
+        if (voice) { /* the held finger was a question: let go to send it, no poke or swipe */
+            if (code == LV_EVENT_RELEASED && ai_listening()) ai_voice_hold_end();
+            else if (ai_listening()) ai_voice_cancel();
+            return;
+        }
         float dx = s.fx - s.sx, dy = s.fy - s.sy;
         uint32_t ms = lv_tick_elaps(s.press_tick);
         /* a quick one-way flick is a swipe to the apps; slow back-and-forth strokes stay petting */
-        bool swipe = ms < 450 && fabsf(dx) > 110 && fabsf(dy) < fabsf(dx) * 0.6f && s.path < fabsf(dx) * 1.4f;
-        if (code == LV_EVENT_RELEASED && swipe && s.on_swipe) s.on_swipe(dx < 0 ? -1 : 1);
+        bool swipe_h = ms < 500 && fabsf(dx) > 110 && fabsf(dy) < fabsf(dx) * 0.6f && s.path < fabsf(dx) * 1.4f;
+        bool swipe_up = ms < 500 && dy < -110 && fabsf(dx) < fabsf(dy) * 0.6f && s.path < fabsf(dy) * 1.4f;
+        if (code == LV_EVENT_RELEASED && swipe_up && s.on_swipe) s.on_swipe(0);
+        else if (code == LV_EVENT_RELEASED && swipe_h && s.on_swipe) s.on_swipe(dx < 0 ? -1 : 1);
         else if (code == LV_EVENT_RELEASED && ms < TAP_MS && s.path < 25) poke();
     }
 }

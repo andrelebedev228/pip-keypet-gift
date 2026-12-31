@@ -27,8 +27,12 @@ enum {
 
 void voice_init(int sample_rate);
 void voice_say(int sound);       /* replaces whatever is playing */
-void voice_set_volume(float v);  /* 0 = mute .. 1 */
-float voice_volume(void);
+void voice_set_volume(float v);  /* the stored level 0..1 */
+float voice_level(void);         /* the stored level, even while muted */
+void voice_set_muted(bool on);   /* silent mode: everything is silent, the level is remembered */
+bool voice_muted(void);
+float voice_volume(void);        /* what is heard now: level, or 0 in silent mode */
+void voice_on_change(void (*cb)(float level, bool muted)); /* the host keeps the choice */
 bool voice_busy(void);
 void voice_play_pcm(int16_t *samples, int n); /* takes ownership of a malloc'd buffer; a voice note from the phone */
 /* Fill n mono 16-bit samples (silence when idle); returns true if anything was audible. */

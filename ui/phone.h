@@ -81,6 +81,11 @@ void phone_bt_close(void);
 void phone_set_privacy(int mode);
 int phone_privacy(void);
 void phone_on_privacy(void (*cb)(int mode)); /* the host keeps the choice */
+/* the pill under Pip's face: bit 0 notifications, bit 1 music */
+int phone_glance_mode(void);
+void phone_set_glance(int mask);
+void phone_toggle_glance(int bit);
+void phone_on_glance(void (*cb)(int mask));
 void phone_remote_open(lv_obj_t *scr);
 void phone_remote_close(void);
 bool phone_remote_button(int id);

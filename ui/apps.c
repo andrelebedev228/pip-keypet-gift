@@ -365,7 +365,7 @@ static void timer_open_term(lv_obj_t *scr)
     lv_obj_set_style_text_letter_space(tm_.sub, 2, 0);
     tm_.go = th_button_at(scr, 163, 286, 140, TH_UP " старт", true, timer_start);
     tm_.pause = th_button_at(scr, 163, 286, 140, TH_UP " пауза", false, timer_start);
-    tm_.foot = th_footer(scr, "", 347);
+    tm_.foot = th_footer(scr, TH_DOWN " назад", 347);
     lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(scr, timer_drag, LV_EVENT_PRESSING, NULL);
 }
@@ -713,7 +713,7 @@ static void care_tick(lv_timer_t *t)
 static void care_sound(lv_event_t *e)
 {
     lv_obj_t *b = lv_event_get_target(e);
-    voice_set_volume(voice_volume() > 0 ? 0 : 0.8f);
+    voice_set_muted(!voice_muted());
     if (TH_TERMINAL) {
         care_sound_cells();
         if (voice_volume() > 0) voice_say(VOICE_HAPPY);
@@ -1163,7 +1163,7 @@ static struct {
     int n;
     lv_obj_t *time, *cs, *list;
     lv_timer_t *ui;
-    lv_obj_t *grid, *lap_rows[3], *foot; /* terminal */
+    lv_obj_t *grid, *lap_rows[3], *foot, *foot_top; /* terminal */
     th_cell_t tc[147];
     int drawn;
 } sw EXT_RAM_BSS_ATTR;
@@ -1189,8 +1189,8 @@ static void sw_draw_term(void)
         snprintf(t, sizeof t, "%02u:%02u.%02u", (unsigned)(lap / 60000), (unsigned)(lap / 1000 % 60), (unsigned)(lap / 10 % 100));
         th_leader(sw.lap_rows[k], key, t, 234);
     }
-    lv_label_set_text(sw.foot, th_label(sw.running ? TH_UP " круг   " TH_DOWN " сброс" : e ? TH_UP " дальше   " TH_DOWN " сброс"
-                                                                                       : TH_UP " старт   " TH_DOWN " назад"));
+    if (sw.foot_top) lv_label_set_text(sw.foot_top, th_label(sw.running ? TH_UP " круг" : e ? TH_UP " дальше" : TH_UP " старт"));
+    lv_label_set_text(sw.foot, th_label(sw.running || e ? TH_DOWN " сброс" : TH_DOWN " назад"));
 }
 
 static void sw_draw(lv_timer_t *t)
@@ -1244,7 +1244,8 @@ static void sw_open(lv_obj_t *scr)
         const uint32_t ink[3] = {th->text, th->dim, th->mute};
         for (int k = 0; k < 3; k++) sw.lap_rows[k] = th_text_at(scr, th->tiny, ink[k], "", 116, 237 + k * 26);
         th_text_at(scr, th->tiny, th->mute, "тап: пауза", -1, 341);
-        sw.foot = th_footer(scr, "", 367);
+        sw.foot = th_footer(scr, TH_DOWN " назад", 367);
+        sw.foot_top = th_footer(scr, TH_UP " старт", 367);
         sw.drawn = -1;
         lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(scr, sw_tap, LV_EVENT_SHORT_CLICKED, NULL);
@@ -2415,12 +2416,93 @@ static void prefs_open(lv_obj_t *scr,int page)
 }
 static void wifi_page(lv_obj_t *s){prefs_open(s,1);}
 static void wake_page(lv_obj_t *s){prefs_open(s,2);}
+
+/* What the pill under Pip's face is allowed to show: notifications and/or the playing track. */
+static void glance_nop(lv_event_t *e) { (void)e; }
+static void glance_toggle_cb(lv_event_t *e)
+{
+    int bit = (int)(intptr_t)lv_event_get_user_data(e);
+    lv_obj_t *b = lv_event_get_target(e);
+    phone_toggle_glance(bit);
+    bool on = (phone_glance_mode() & bit) != 0;
+    lv_label_set_text(lv_obj_get_child(b, 0), th_label(bit == 1 ? (on ? "Уведомления: вкл" : "Уведомления: выкл")
+                                                               : (on ? "Музыка: вкл" : "Музыка: выкл")));
+}
+static void glance_page(lv_obj_t *s)
+{
+    lv_obj_t *title = th_text(s, th->body, th->text, "Под лицом");
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 80);
+    const char *ids[2] = {"Уведомления: вкл", "Музыка: вкл"};
+    for (int i = 0; i < 2; i++) {
+        int bit = 1 << i;
+        bool on = (phone_glance_mode() & bit) != 0;
+        char txt[64];
+        snprintf(txt, sizeof txt, "%s: %s", i ? "Музыка" : "Уведомления", on ? "вкл" : "выкл");
+        lv_obj_t *b = th_button(s, txt, false, glance_nop);
+        lv_obj_remove_event_cb(b, glance_nop);
+        lv_obj_add_event_cb(b, glance_toggle_cb, LV_EVENT_CLICKED, (void *)(intptr_t)bit);
+        lv_obj_set_size(b, 270, 58);
+        lv_obj_align(b, LV_ALIGN_TOP_MID, 0, 150 + i * 76);
+        (void)ids;
+    }
+    lv_obj_t *tip = th_text(s, th->small, th->dim, "Тап — переключить");
+    lv_obj_align(tip, LV_ALIGN_TOP_MID, 0, 320);
+}
+/* Sound: the spoken level and a silent mode that keeps the level for later. */
+static struct { lv_obj_t *level, *mute; } snd_ui;
+static void sound_refresh(void)
+{
+    char t[48];
+    snprintf(t, sizeof t, "Громкость: %d%%", (int)lroundf(voice_level() * 100));
+    if (snd_ui.level) lv_label_set_text(snd_ui.level, t);
+    if (snd_ui.mute) lv_label_set_text(lv_obj_get_child(snd_ui.mute, 0), th_label(voice_muted() ? "Беззвучный режим: вкл" : "Беззвучный режим: выкл"));
+}
+static void sound_step(float d)
+{
+    voice_set_volume(voice_level() + d);
+    sound_refresh();
+    if (voice_volume() > 0) voice_say(VOICE_TICK);
+}
+static void sound_down(lv_event_t *e) { (void)e; sound_step(-0.1f); }
+static void sound_up(lv_event_t *e) { (void)e; sound_step(0.1f); }
+static void sound_mute_cb(lv_event_t *e)
+{
+    (void)e;
+    voice_set_muted(!voice_muted());
+    sound_refresh();
+    if (voice_volume() > 0) voice_say(VOICE_HAPPY);
+}
+static void sound_nop(lv_event_t *e) { (void)e; }
+static void sound_page(lv_obj_t *s)
+{
+    lv_obj_t *title = th_text(s, th->body, th->text, "Звук");
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 66);
+    snd_ui.level = th_text_at(s, th->small, th->text, "", -1, 132);
+    lv_obj_t *minus = th_button(s, "–", false, sound_nop);
+    lv_obj_remove_event_cb(minus, sound_nop);
+    lv_obj_add_event_cb(minus, sound_down, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_size(minus, 96, 56);
+    lv_obj_align(minus, LV_ALIGN_TOP_MID, -62, 172);
+    lv_obj_t *plus = th_button(s, "+", false, sound_nop);
+    lv_obj_remove_event_cb(plus, sound_nop);
+    lv_obj_add_event_cb(plus, sound_up, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_size(plus, 96, 56);
+    lv_obj_align(plus, LV_ALIGN_TOP_MID, 62, 172);
+    snd_ui.mute = th_button(s, "", true, sound_nop);
+    lv_obj_remove_event_cb(snd_ui.mute, sound_nop);
+    lv_obj_add_event_cb(snd_ui.mute, sound_mute_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_size(snd_ui.mute, 270, 58);
+    lv_obj_align(snd_ui.mute, LV_ALIGN_TOP_MID, 0, 252);
+    sound_refresh();
+    lv_obj_t *tip = th_text(s, th->small, th->dim, "Писк, щелчки и голосовые");
+    lv_obj_align(tip, LV_ALIGN_TOP_MID, 0, 330);
+}
 static void settings_open(lv_obj_t *s)
 {
-    const char *ids[]={"wifi","bt","face","wake"};
-    const char *names[]={"WiFi","Bluetooth","Лицо","Голос"};
-    for(int i=0;i<4;i++){
-        lv_obj_t *b=th_button_at(s,103,103+62*i,260,names[i],false,games_pick);
+    const char *ids[]={"wifi","bt","sound","face","wake","glance"};
+    const char *names[]={"WiFi","Bluetooth","Звук","Лицо","Голос","Под лицом"};
+    for(int i=0;i<6;i++){
+        lv_obj_t *b=th_button_at(s,118,86+56*i,230,names[i],false,games_pick);
         lv_obj_remove_event_cb(b,games_pick);
         lv_obj_add_event_cb(b,games_pick,LV_EVENT_CLICKED,(void *)ids[i]);
     }
@@ -2445,6 +2527,8 @@ const app_t apps[] = {
     {.id = "bt", .name = "Bluetooth", .icon = ICON_BT, .color = 0x0A84FF, .open = phone_bt_open, .close = phone_bt_close, .group="settings"},
     {.id = "face", .name = "Лицо", .icon = ICON_THEME, .color = 0x86E8FF, .open = face_select, .group="settings"},
     {.id = "wake", .name = "Голос", .icon = ICON_NOISE, .open = wake_page, .close=settings_close, .awake=true, .group="settings"},
+    {.id = "sound", .name = "Звук", .icon = ICON_MUSIC, .color = 0xFF9F0A, .open = sound_page, .group="settings"},
+    {.id = "glance", .name = "Под лицом", .icon = ICON_BELL, .color = 0xFF375F, .open = glance_page, .group="settings"},
     /* the games, listed by "games" and not in the menu */
     {.id = "ball", .name = "Шарик", .icon = ICON_GAME, .color = 0xDB34F2, .open = game_open, .close = game_close, .imu = game_imu,
      .button = game_button, .group = "games"},
