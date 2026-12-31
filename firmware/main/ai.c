@@ -39,7 +39,7 @@ static const char *TAG = "ai";
 #define AI_REC_SECONDS 8
 
 typedef struct {
-    char ssid[AI_SSID], pass[AI_PASS], key[AI_KEY], url[AI_URL], model[AI_MODEL], name[AI_NAME], facts[AI_FACTS], stt[AI_STT];
+    char ssid[AI_SSID], pass[AI_PASS], key[AI_KEY], url[AI_URL], model[AI_MODEL], name[AI_NAME], facts[AI_FACTS], stt[AI_STT], stt_key[AI_KEY];
 } ai_cfg_t;
 
 static QueueHandle_t jobs;
@@ -78,6 +78,7 @@ static void cfg_load(ai_cfg_t *c)
     cfg_str(h, "ai_facts", c->facts, sizeof c->facts);
     if (strncmp(c->url,"https://api.groq.com/",strlen("https://api.groq.com/"))) c->stt[0]=0;
     cfg_str(h, "ai_stt", c->stt, sizeof c->stt);
+    cfg_str(h, "ai_stt_key", c->stt_key, sizeof c->stt_key);
     nvs_close(h);
 }
 
@@ -134,6 +135,13 @@ static bool wifi_boot(char *err, size_t errn)
         stack_up = true; /* once: a failed init below must not add a second default netif */
     }
     wifi_init_config_t ic = WIFI_INIT_CONFIG_DEFAULT();
+    /* Bigger RX buffers than the Kconfig defaults: TLS handshakes arrive in 4 KB bursts, two buffers dropped them.
+       The rest stays lean so WiFi fits next to BLE in internal RAM. */
+    ic.static_rx_buf_num = 4;
+    ic.dynamic_rx_buf_num = 8;
+    ic.static_tx_buf_num = 4;
+    ic.cache_tx_buf_num = 16;
+    ic.mgmt_sbuf_num = 16;
     if (esp_wifi_init(&ic) != ESP_OK) {
         snprintf(err, errn, "WiFi не запустился");
         return false;
@@ -172,6 +180,7 @@ static bool wifi_on(const ai_cfg_t *c, char *err, size_t errn)
         return false;
     }
     ESP_LOGI(TAG, "WiFi up: %s", c->ssid);
+    vTaskDelay(pdMS_TO_TICKS(200)); /* let DHCP's DNS answer settle before the first HTTPS call */
     return true;
 }
 
@@ -333,17 +342,18 @@ static bool http_write_all(esp_http_client_handle_t h, const void *data, int n);
 static bool ai_http(const ai_cfg_t *c, const char *prompt, char **text, char *mood, size_t mood_n, char *err, size_t errn)
 {
     if (strncmp(c->url,"https://",8)) { snprintf(err,errn,"Нужен HTTPS адрес ИИ"); return false; }
-    char sys[1100];
+    char sys[1400];
     snprintf(sys, sizeof sys,
-             "Ты — Пип, маленький тёплый питомец в круглом брелоке. Твоя хозяйка — %s. "
-             "Ты немного ворчливый, но очень любишь её, заботишься и скучаешь. "
-             "Отвечай по-русски, одной-двумя короткими фразами, не длиннее 140 символов. "
-             "Без эмодзи, без markdown, без списков. Не выдумывай факты о ней. "
+             "Ты — Пип, небольшой питомец в круглом брелоке. %s%s%s"
+             "Общайся нейтрально, спокойно и по-дружески, как обычный помощник: без сюсюканья, кокетства, "
+             "излишней нежности и ласковых обращений вроде «хозяйка» или «солнышко». Не придумывай эмоции. "
+             "Отвечай по-русски, одной-двумя короткими фразами, не длиннее 140 символов. Без эмодзи, без markdown, без списков. "
+             "Не выдумывай факты о собеседнице. "
              "%s%s%s"
              "Верни ТОЛЬКО JSON: {\"reply\":\"твой ответ\",\"mood\":\"одно слово\"}. "
              "mood — одно из: neutral, happy, love, sad, curious, sleepy, surprised, shy, content, comfy, cheeky, yes, no, puzzled, hurt, lonely, gloomy.",
-             c->name[0] ? c->name : "твоя хозяйка",
-             c->facts[0] ? "Что ты помнишь о ней: " : "", c->facts, c->facts[0] ? ". " : "");
+             c->name[0] ? "Её зовут " : "", c->name[0] ? c->name : "", c->name[0] ? ". " : "",
+             c->facts[0] ? "Что ты знаешь о ней: " : "", c->facts, c->facts[0] ? ". " : "");
 
     cJSON *root = cJSON_CreateObject();
     if (!root) {
@@ -435,7 +445,8 @@ static bool http_write_all(esp_http_client_handle_t h, const void *data, int n)
 {
     const char *p = data;
     while (n > 0) {
-        int w = esp_http_client_write(h, p, n);
+        int chunk = n > 1024 ? 1024 : n; /* small pieces: one TLS record at a time, the socket never fills up */
+        int w = esp_http_client_write(h, p, chunk);
         if (w <= 0) return false;
         p += w, n -= w;
     }
@@ -455,8 +466,85 @@ static void wav_header(uint8_t *h, uint32_t data)
 
 /* Whisper through Groq: a WAV in a multipart body, a transcript out. The recording stays in PSRAM; only the HTTP
    client's small buffers are internal. */
+/* Yandex SpeechKit v1 (works in RU without a VPN): raw 16 kHz PCM in the body, API key in the header. */
+static bool yandex_stt(const char *url) { return strstr(url, "stt.api.cloud.yandex.net") != NULL; }
+bool ai_stt_is_yandex(void)
+{
+    ai_cfg_t c;
+    cfg_load(&c);
+    return yandex_stt(c.stt);
+}
+
+static bool yandex_stt_req(const ai_cfg_t *c, const int16_t *pcm, int samples, char **text, char *err, size_t errn)
+{
+    char url[AI_STT + 96];
+    const char *q = strchr(c->stt, '?') ? "&" : "?";
+    snprintf(url, sizeof url, "%s%slang=ru-RU&format=lpcm&sampleRateHertz=16000", c->stt, q);
+    const char *key = c->stt_key[0] ? c->stt_key : c->key;
+    if (!key[0]) {
+        snprintf(err, errn, "Добавь ключ Yandex SpeechKit в панели");
+        return false;
+    }
+    esp_http_client_config_t hc = {.url = url,
+                                   .method = HTTP_METHOD_POST,
+                                   .timeout_ms = 30000,
+                                   .crt_bundle_attach = esp_crt_bundle_attach,
+                                   .buffer_size = 2048,
+                                   .buffer_size_tx = 2048};
+    esp_http_client_handle_t h = esp_http_client_init(&hc);
+    if (!h) {
+        snprintf(err, errn, "HTTPS не открылся");
+        return false;
+    }
+    char auth[AI_KEY + 16];
+    snprintf(auth, sizeof auth, "Api-Key %s", key);
+    esp_http_client_set_header(h, "Authorization", auth);
+    esp_http_client_set_header(h, "Content-Type", "audio/x-pcm");
+    int total = samples * 2;
+    bool ok = esp_http_client_open(h, total) == ESP_OK;
+    if (ok) ok = http_write_all(h, pcm, total);
+    if (!ok) {
+        esp_http_client_cleanup(h);
+        snprintf(err, errn, "голос не ушёл");
+        return false;
+    }
+    esp_http_client_fetch_headers(h);
+    int status = esp_http_client_get_status_code(h);
+    char resp[2048];
+    int n = 0;
+    while (n < (int)sizeof resp - 1) {
+        int r = esp_http_client_read(h, resp + n, (int)sizeof resp - 1 - n);
+        if (r <= 0) break;
+        n += r;
+    }
+    resp[n] = 0;
+    esp_http_client_close(h);
+    esp_http_client_cleanup(h);
+    cJSON *r = cJSON_Parse(resp);
+    if (status < 200 || status >= 300) {
+        const char *msg = r ? json_str(r, "error_message") : NULL;
+        snprintf(err, errn, "%s", status == 401 || status == 403 ? "ключ не подошёл"
+                                : status == 429               ? "лимит, попробуй позже"
+                                : status >= 500               ? "сервер недоступен"
+                                                              : "распознавание недоступно");
+        if (msg && *msg) ESP_LOGW(TAG, "Yandex STT %d: %s", status, msg);
+        cJSON_Delete(r);
+        return false;
+    }
+    const char *t = r ? json_str(r, "result") : NULL;
+    if (!t || !*t) {
+        cJSON_Delete(r);
+        snprintf(err, errn, "не расслышал");
+        return false;
+    }
+    *text = strdup(t);
+    cJSON_Delete(r);
+    return *text != NULL;
+}
+
 static bool ai_stt(const ai_cfg_t *c, const int16_t *pcm, int samples, char **text, char *err, size_t errn)
 {
+    if (yandex_stt(c->stt)) return yandex_stt_req(c, pcm, samples, text, err, errn);
     const char *b = "----PipVoice7Q2";
     char head[512];
     int hl = snprintf(head, sizeof head,
@@ -536,6 +624,23 @@ static void reply_and_log(char *text, const char *mood, const char *err)
     free(text);
 }
 
+/* A dropped DNS packet or a refused socket right after joining WiFi is worth one more try. */
+static bool retryable(const char *err)
+{
+    return strstr(err, "нет связи") || strstr(err, "HTTPS не открылся") || strstr(err, "голос не ушёл") ||
+           strstr(err, "распознавание недоступно") || strstr(err, "сервер недоступен") || strstr(err, "API ");
+}
+static bool llm_ask(const ai_cfg_t *c, const char *prompt, char **text, char *mood, size_t mood_n, char *err, size_t errn)
+{
+    bool ok = false;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (attempt) vTaskDelay(pdMS_TO_TICKS(500));
+        ok = ai_http(c, prompt, text, mood, mood_n, err, errn);
+        if (ok || !retryable(err)) break;
+    }
+    return ok;
+}
+
 static void process_text(const ai_cfg_t *c, const char *prompt)
 {
     char err[96] = "не получилось", mood[24] = "";
@@ -544,7 +649,7 @@ static void process_text(const ai_cfg_t *c, const char *prompt)
     else if (!c->key[0]) snprintf(err, sizeof err, "Добавь ключ API в панели Пипа");
     else if (ai_net_on(err, sizeof err)) {
         clock_ensure();
-        bool ok = ai_http(c, prompt, &text, mood, sizeof mood, err, sizeof err);
+        bool ok = llm_ask(c, prompt, &text, mood, sizeof mood, err, sizeof err);
         ai_net_off();
         if (!ok) text = NULL;
     }
@@ -564,9 +669,14 @@ static void process_voice(const ai_cfg_t *c)
     else if (ai_net_on(err, sizeof err)) {
         clock_ensure();
         char *heard = NULL;
-        if (ai_stt(c, rec_buf, n, &heard, err, sizeof err)) {
-
-            if (!ai_http(c, heard, &text, mood, sizeof mood, err, sizeof err)) text = NULL;
+        bool ok = false;
+        for (int attempt = 0; attempt < 2 && !ok; attempt++) {
+            if (attempt) vTaskDelay(pdMS_TO_TICKS(500));
+            ok = ai_stt(c, rec_buf, n, &heard, err, sizeof err);
+            if (!ok && !retryable(err)) break;
+        }
+        if (ok) {
+            if (!llm_ask(c, heard, &text, mood, sizeof mood, err, sizeof err)) text = NULL;
             free(heard);
         }
         ai_net_off();
@@ -775,8 +885,8 @@ void ai_command(int n, char **arg)
     if (!strcmp(sub,"status")) {
         ai_cfg_t c;
         cfg_load(&c);
-        printf("AI_READY wifi=%d key=%d url=%d model=%d stt=%d\n",
-               !!c.ssid[0],!!c.key[0],!!c.url[0],!!c.model[0],!!c.stt[0]);
+        printf("AI_READY wifi=%d key=%d url=%d model=%d stt=%d yandex=%d sttkey=%d\n",
+               !!c.ssid[0],!!c.key[0],!!c.url[0],!!c.model[0],!!c.stt[0], yandex_stt(c.stt), !!c.stt_key[0]);
         return;
     }
     if (!strcmp(sub,"scan")) {
@@ -798,6 +908,7 @@ void ai_command(int n, char **arg)
     else if (!strcmp(sub, "url") && n > 2) cfg_put("ai_url", arg[2]), printf("ai: адрес сохранён\n");
     else if (!strcmp(sub, "model") && n > 2) cfg_put("ai_model", arg[2]), printf("ai: модель сохранена\n");
     else if (!strcmp(sub, "stt") && n > 2) cfg_put("ai_stt", arg[2]), printf("ai: адрес распознавания сохранён\n");
+    else if (!strcmp(sub, "sttkey") && n > 2) cfg_put("ai_stt_key", arg[2]), printf("ai: ключ распознавания сохранён\n");
     else if (!strcmp(sub, "name") && n > 2) url_decode(arg[2]), cfg_put("ai_name", arg[2]), printf("ai: имя сохранено\n");
     else if (!strcmp(sub, "facts") && n > 2) {
         char facts[AI_FACTS] = "";

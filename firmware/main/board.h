@@ -33,7 +33,8 @@ void gift_command(int n, char **arg); /* gift together|next|label */
 long long gift_together_ts(void);
 void gift_load(void);
 void wx_command(int n, char **arg);   /* wx lat|lon|city|now */
-void ai_command(int n, char **arg);   /* ai ssid|pass|key|url|model|stt|name|facts|test|ask */
+void ai_command(int n, char **arg);
+bool ai_stt_is_yandex(void);         /* the speech recogniser is Yandex SpeechKit */   /* ai ssid|pass|key|url|model|stt|name|facts|test|ask */
 bool ai_recording(void);              /* the AI app is holding the key: the mic feeds it, not the meter */
 void ai_record_feed(const int16_t *s, int n);
 void ai_record_poll(void);            /* the mic task lets the AI task know the recording is finished */

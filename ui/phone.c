@@ -1,6 +1,11 @@
 /* The iPhone apps and overlays, laid out after the "Диагностика" canvas boards (iPhone row).
    The model is filled by the host through phone.h; commands go back through phone_on_command(). */
 #include "phone.h"
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#else
+#define EXT_RAM_BSS_ATTR
+#endif
 #include "ai.h"
 #include "doodle.h"
 #include "pip.h"
@@ -1128,12 +1133,17 @@ static struct {
     lv_timer_t *timer;
     int delay, left_ms, total_ms;
     uint32_t start;
-} cam = {.delay = 1};
+} cam EXT_RAM_BSS_ATTR;
 
 static const int cam_delays[3] = {0, 3, 10};
 
+static bool cam_init_done;
 static void cam_chips(void)
 {
+    if (!cam_init_done) {
+        cam_init_done = true;
+        cam.delay = 1; /* the app starts with a 1 s countdown */
+    }
     for (int i = 0; i < 3; i++) {
         bool on = i == cam.delay;
         lv_obj_set_style_bg_opa(cam.chips[i], on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);

@@ -38,6 +38,12 @@
 #include <time.h>
 #include <sys/time.h>
 
+/* Big text buffers of the debug link: internal RAM is for WiFi and BLE, so these live in PSRAM. */
+static char dbg_json[820] EXT_RAM_BSS_ATTR;
+static char dbg_names[1200] EXT_RAM_BSS_ATTR;
+static char dbg_cfg[2200] EXT_RAM_BSS_ATTR;
+static char dbg_cfgt[260] EXT_RAM_BSS_ATTR;
+static char dbg_line[320] EXT_RAM_BSS_ATTR;
 #define HIST_N (24 * 60)
 typedef struct { int32_t t; uint8_t mood, need[5], why; int8_t day, v; uint8_t asleep, tag[2]; } hist_t; /* 16 bytes */
 #define HIST_TAG(h) ((h).tag[0] == 'P' && (h).tag[1] == 'h') /* ours: the partition may hold another firmware's bytes */
@@ -111,8 +117,8 @@ static void status(void)
     for (int f = 0; f < PIP_F_COUNT; f++) feat |= pip_feature_on(f) << f;
     const char *fw_mood, *fw_react;
     float fw = pip_frame_worst(5, &fw_mood, &fw_react); /* the slowest of Pip's frames lately */
-    static char b[820]; /* static: the task's stack had ~0.5 KB to spare with it there */
-    snprintf(b, sizeof b,
+    char *b = dbg_json; /* static buffer in PSRAM: the task's stack has no room for it */
+    snprintf(b, sizeof dbg_json,
              "@S {\"m\":\"%s\",\"mi\":%d,\"r\":\"%s\",\"auto\":%d,\"sl\":%d,\"n\":[%.3f,%.3f,%.3f,%.3f,%.3f],\"day\":%.3f,"
              "\"an\":%.2f,\"v\":%.3f,\"h\":%d,\"why\":[%d,%d,%.3f],\"st\":%d,\"bat\":%d,\"ch\":%d,\"db\":%.0f,\"fms\":%.1f,"
              "\"feat\":%u,\"scr\":\"%s\",\"t\":%lld,\"demo\":%d,\"af\":[%d,%d,%lld],\"rare\":[%d,%lld],\"un\":%.2f,\"wk\":%.1f,"
@@ -159,8 +165,8 @@ static void hist_dump(void)
 
 static void names(void)
 {
-    static char b[1200];
-    int n = snprintf(b, sizeof b, "@N ");
+    char *b = dbg_names;
+    int n = snprintf(b, sizeof dbg_names, "@N ");
     for (int i = 0; i < PIP_MOOD_COUNT && n < (int)sizeof b - 32; i++) n += snprintf(b + n, sizeof b - n, "%s%s", i ? "," : "", pip_mood_name(i));
     snprintf(b + n, sizeof b - n, "\n");
     put(b);
@@ -199,25 +205,25 @@ static void json_str(char *b, size_t n, const char *s) /* a JSON string, quoted,
 
 static void config(void) /* @C: everything the settings page shows */
 {
-    static char b[2200], t[260];
-    int n = snprintf(b, sizeof b, "@C {\"ver\":\"%s\",\"power\":%d,\"deep\":%d,\"bright\":%d,\"eco\":%d,\"theme\":%d,\"privacy\":%d,\"feat\":[",
-                     esp_app_get_description()->version, pip_power_after(), settings_deep_min(), settings_brightness(), pip_eco_on(),
+    char *b = dbg_cfg, *t = dbg_cfgt;
+    int n = snprintf(b, sizeof dbg_cfg, "@C {\"ver\":\"%s\",\"stt\":%d,\"power\":%d,\"deep\":%d,\"bright\":%d,\"eco\":%d,\"theme\":%d,\"privacy\":%d,\"feat\":[",
+                     esp_app_get_description()->version, ai_stt_is_yandex() ? 1 : 0, pip_power_after(), settings_deep_min(), settings_brightness(), pip_eco_on(),
                      theme_index(), phone_privacy());
-    for (int f = 0; f < PIP_F_COUNT; f++) n += snprintf(b + n, sizeof b - n, "%s%d", f ? "," : "", pip_feature_on(f));
+    for (int f = 0; f < PIP_F_COUNT; f++) n += snprintf(b + n, sizeof dbg_cfg - n, "%s%d", f ? "," : "", pip_feature_on(f));
     const char *names[3] = {profile.first, profile.last, profile.org}, *keys[3] = {"first", "last", "org"};
-    n += snprintf(b + n, sizeof b - n, "]");
-    for (int i = 0; i < 3; i++) json_str(t, sizeof t, names[i]), n += snprintf(b + n, sizeof b - n, ",\"%s\":%s", keys[i], t);
-    json_str(t, sizeof t, gift_label());
-    n += snprintf(b + n, sizeof b - n, ",\"together\":%lld,\"giftlabel\":%s", gift_together_ts(), t);
-    n += snprintf(b + n, sizeof b - n, ",\"links\":[");
+    n += snprintf(b + n, sizeof dbg_cfg - n, "]");
+    for (int i = 0; i < 3; i++) json_str(t, sizeof dbg_cfgt, names[i]), n += snprintf(b + n, sizeof dbg_cfg - n, ",\"%s\":%s", keys[i], t);
+    json_str(t, sizeof dbg_cfgt, gift_label());
+    n += snprintf(b + n, sizeof dbg_cfg - n, ",\"together\":%lld,\"giftlabel\":%s", gift_together_ts(), t);
+    n += snprintf(b + n, sizeof dbg_cfg - n, ",\"links\":[");
     for (int i = 0; i < PROFILE_LINKS; i++) {
         const profile_link_t *l = &profile.link[i];
-        n += snprintf(b + n, sizeof b - n, "%s[", i ? "," : "");
-        json_str(t, sizeof t, l->service), n += snprintf(b + n, sizeof b - n, "%s,", t);
-        json_str(t, sizeof t, l->handle), n += snprintf(b + n, sizeof b - n, "%s,", t);
-        json_str(t, sizeof t, l->url), n += snprintf(b + n, sizeof b - n, "%s]", t);
+        n += snprintf(b + n, sizeof dbg_cfg - n, "%s[", i ? "," : "");
+        json_str(t, sizeof dbg_cfgt, l->service), n += snprintf(b + n, sizeof dbg_cfg - n, "%s,", t);
+        json_str(t, sizeof dbg_cfgt, l->handle), n += snprintf(b + n, sizeof dbg_cfg - n, "%s,", t);
+        json_str(t, sizeof dbg_cfgt, l->url), n += snprintf(b + n, sizeof dbg_cfg - n, "%s]", t);
     }
-    snprintf(b + n, sizeof b - n, "]}\n");
+    snprintf(b + n, sizeof dbg_cfg - n, "]}\n");
     put(b);
 }
 
@@ -318,7 +324,7 @@ static void debug_task(void *arg)
     ble_lines = xQueueCreateWithCaps(8, 320, MALLOC_CAP_SPIRAM); /* internal RAM is the scarce one */
     hist_load();
     if (usb_serial_jtag_driver_install(&cfg) != ESP_OK) vTaskDelete(NULL);
-    static char line[320];
+    char *line = dbg_line;
     int len = 0;
     int64_t next_status = 0, next_hist = 0;
     for (;;) {
@@ -353,7 +359,7 @@ static void debug_task(void *arg)
                 } else command(line);
                 len = 0;
             }
-            else if (len < (int)sizeof line - 1) line[len++] = (char)buf[i];
+            else if (len < (int)sizeof dbg_line - 1) line[len++] = (char)buf[i];
         }
         char bl[320];
         while (xQueueReceive(ble_lines, bl, 0)) command(bl);

@@ -240,7 +240,16 @@ footer{color:var(--dim);font-size:13px;margin-top:32px;padding-top:16px;border-t
           <div><label for="aiSsid">WiFi</label><input type="text" id="aiSsid" placeholder="имя сети" maxlength="32" autocomplete="off"></div>
           <div><label for="aiPass">Пароль WiFi</label><input type="password" id="aiPass" placeholder="пароль WiFi" maxlength="64" autocomplete="new-password"></div>
         </div>
-        <div><label for="aiKey">Ключ API (Groq)</label><input type="text" id="aiKey" placeholder="gsk_..." maxlength="120" autocomplete="off"></div>
+        <div><label for="aiKey">Ключ API (Groq — ответы)</label><input type="text" id="aiKey" placeholder="gsk_..." maxlength="120" autocomplete="off"></div>
+        <div class="fields">
+          <div><label for="aiStt">Распознавание голоса</label>
+            <select id="aiStt">
+              <option value="0">Groq Whisper (нужен VPN/доступ к api.groq.com)</option>
+              <option value="1">Yandex SpeechKit (работает в РФ без VPN)</option>
+            </select></div>
+          <div><label for="aiSttKey">Ключ Yandex SpeechKit</label><input type="text" id="aiSttKey" placeholder="AQVN..." maxlength="120" autocomplete="off"></div>
+        </div>
+        <p class="hint">Если голосовой вопрос «зависает» на «Думаю…», значит брелок без VPN не может загрузить звук в Groq — выбери Yandex SpeechKit и впиши его API-ключ (сервисный аккаунт с ролью <code>ai.speechkit-stt.user</code> в Yandex Cloud). Ключ Groq остаётся для самих ответов.</p>
         <div class="fields">
           <div><label for="aiName">Как тебя зовут</label><input type="text" id="aiName" placeholder="её имя" maxlength="32" autocomplete="off"></div>
           <div><label for="aiFacts">Что помнить</label><input type="text" id="aiFacts" placeholder="любит ромашки, не любит кофе" maxlength="100" autocomplete="off"></div>
@@ -477,6 +486,7 @@ function fill() {
   $('giftTogether').value = ymd(cfg.together);
   $('giftLabel').value = cfg.giftlabel || '';
   $('privacy').value = cfg.privacy;
+  $('aiStt').value = cfg.stt ? '1' : '0';
   for (const [f] of FEATS) $('f' + f).checked = !!cfg.feat[f];
   $('ver').textContent = cfg.ver || '—';
   $('needlink').textContent = 'Изменения сохраняются в самом брелоке сразу.';
@@ -520,8 +530,16 @@ $('aiSave').onclick = async () => {
   if (model) cmds.push('ai model ' + model);
   if (name) cmds.push('ai name ' + encodeURIComponent(name));
   if (facts) cmds.push('ai facts ' + encodeURIComponent(facts));
+  const sttKey = $('aiSttKey').value.trim();
+  if ($('aiStt').value === '1') {
+    cmds.push('ai stt https://stt.api.cloud.yandex.net/speech/v1/stt:recognize');
+    if (sttKey) cmds.push('ai sttkey ' + sttKey);
+  } else {
+    cmds.push('ai stt https://api.groq.com/openai/v1/audio/transcriptions');
+  }
   for (const c of cmds) await send(c);
   $('aiKey').value = '';
+  $('aiSttKey').value = '';
   flashSaved('aiSaved');
 };
 $('aiTest').onclick = async () => { await send('open ai'); await send('ai test'); };
